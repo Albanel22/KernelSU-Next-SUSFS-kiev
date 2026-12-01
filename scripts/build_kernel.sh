@@ -446,6 +446,26 @@ echo "KSU_REPO_ROOT : ${KSU_REPO_ROOT:-introuvable}"
     true
 } 2>&1 | tee -a "$AUDIT"
 
+# ==================== 3a'. SONDE : gestion de selinuxfs côté driver ====================
+{
+    echo ""
+    echo "=== SONDE : fichiers touchant selinuxfs / contextes KSU ==="
+    grep -rln "selinuxfs\|security_secctx_to_secid\|avc_has_perm\|selinux_state" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | sort
+
+    echo ""
+    echo "=== SONDE : où le driver écrit/lit sur selinuxfs (open/write/ioctl) ==="
+    grep -rn "\"/sys/fs/selinux\|selinux_fs\|sel_write\|sel_read" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60
+
+    echo ""
+    echo "=== SONDE : chaînes littérales 'ksu' / 'ksu_file' côté contextes SELinux ==="
+    grep -rn '"ksu"\|"ksu_file"\|u:r:ksu\|u:object_r:ksu_file' "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -40
+
+    echo ""
+    echo "=== SONDE : fonctions candidates à l'origine du same-FD early-return ==="
+    grep -rn "setup_selinux\|is_ksu_domain\|ksu_sid\|secctx\|security_secid_to_secctx" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60
+    true
+} 2>&1 | tee -a "$AUDIT"
+
 # ==================== 3b. KCONFIG SuSFS INJECTÉ SI LE DRIVER N'EN A PAS ====================
 if ! grep -rqE "^config KSU_SUSFS$" "$KSU_DIR/" --include="Kconfig*" 2>/dev/null; then
     echo "⚠️ Le driver n'a pas de symbole KSU_SUSFS : Kconfig injecté (fs/Kconfig.susfs_inject)" | tee -a "$AUDIT"
