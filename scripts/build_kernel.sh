@@ -379,6 +379,19 @@ else
     echo "⚠️  uapi/supercall.h introuvable, UAPI non vérifiée"
 fi
 
+# Retire "legacy" du tag affiché par le manager
+for d in KernelSU-Next KernelSU; do
+    if [ -d "$d/.git" ]; then
+        OLD=$(git -C "$d" describe --tags --abbrev=0 2>/dev/null || true)
+        NEW=$(echo "$OLD" | sed 's/-legacy//')
+        if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then
+            git -C "$d" tag -d "$OLD" >/dev/null || true
+            git -C "$d" tag "$NEW"
+            echo "Tag renommé : $OLD -> $NEW" | tee -a "$AUDIT"
+        fi
+    fi
+done
+
 # --- Traçabilité : ce qui a RÉELLEMENT été compilé ---
 echo ""
 echo "=== Version KernelSU-Next intégrée ==="
@@ -1178,6 +1191,15 @@ KSUD_BINARY=$(find "$KSUD_ROOT" -type f -path "*aarch64-linux-android/release/ks
 if [ -z "$KSUD_BINARY" ]; then echo "❌ ksud introuvable"; exit 1; fi
 cp "$KSUD_BINARY" "$GITHUB_WORKSPACE/ksud"; chmod 755 "$GITHUB_WORKSPACE/ksud"
 echo "✅ ksud compilé ($KSUD_BINARY)"
+
+{
+    echo ""
+    echo "=== Version embarquée dans ksud ==="
+    grep -n "describe\|VERSION\|legacy" "$KSUD_DIR/build.rs" 2>/dev/null | head -20 || true
+    strings "$GITHUB_WORKSPACE/ksud" | grep -iE "v3\.[0-9]+\.[0-9]+" | sort -u | head -10 || true
+    true
+} 2>&1 | tee -a "$AUDIT"
+
 cd "$GITHUB_WORKSPACE"
 
 # ==================== 9. REPACK (MÉTHODE BACKSLASHXX) ====================
