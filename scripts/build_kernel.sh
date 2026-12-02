@@ -222,6 +222,148 @@ cp out/arch/arm64/boot/Image "$GITHUB_WORKSPACE/output/Image-${VER}"
 cp out/System.map "$GITHUB_WORKSPACE/output/System.map-${VER}"
 grep -cE ' (susfs_|ksu_)' out/System.map | tee -a "$AUDIT"  
 
+# ====================== MODULE AUDIT ======================
+audit() { printf '%s\n' "$*" | tee -a "$AUDIT"; }
+KSU_DIR="drivers/kernelsu"
+
+# ---------- A0 : SONDE dépôts (avant clonage) ----------
+{
+  echo ""; echo "=== A0 : branches/tags des dépôts KernelSU-Next ==="
+  for url in https://github.com/KernelSU-Next/KernelSU-Next.git \
+             https://github.com/sidex15/KernelSU-Next.git \
+             https://github.com/pershoot/KernelSU-Next.git; do
+    echo "--- $url"
+    git ls-remote --heads --tags "$url" 2>&1 | awk '{print $2}' \
+      | sed 's#refs/heads/#branche : #; s#refs/tags/#tag : #; s#\^{}##' \
+      | grep -iE "susfs|legacy|3\.4|dev" | sort -u | head -40 || true
+  done
+  true
+} 2>&1 | tee -a "$AUDIT"
+
+# ---------- A1 : AUDIT DRIVER (après clonage, AVANT le patch SuSFS) ----------
+{
+  echo ""; echo "=== A1 : traçabilité driver ==="
+  echo -n "  describe : "; git -C KernelSU-Next describe --tags --always 2>/dev/null || echo "?"
+  echo -n "  commit   : "; git -C KernelSU-Next rev-parse HEAD
+  echo -n "  branche  : "; git -C KernelSU-Next rev-parse --abbrev-ref HEAD
+  echo -n "  UAPI     : "; sed -nE 's/.*KERNEL_SU_UAPI_VERSION[^0-9]*([0-9]+).*/\1/p' KernelSU-Next/uapi/supercall.h | head -1
+
+  echo ""; echo "=== A1 : symboles Kconfig RÉELLEMENT déclarés ==="
+  grep -rhn "^config \|^menu \|^choice" "$KSU_DIR/" --include="Kconfig*" 2>/dev/null | head -60 || true
+
+  echo ""; echo "=== A1 : fichiers .c PRÉSENTS mais NON COMPILÉS (piège silencieux) ==="
+  python3 - <<'PY'
+import re, os
+kb = open('drivers/kernelsu/Kbuild', errors='replace').read()
+objs = set(re.findall(r'kernelsu-objs\s*(?::=|\+=|=)\s*([\w/]+)\.o', kb))
+src = set()
+for root, dirs, files in os.walk('drivers/kernelsu', followlinks=True):
+    for f in files:
+        if f.endswith('.c'):
+            src.add(os.path.relpath(os.path.join(root, f), 'drivers/kernelsu')[:-2])
+dead = sorted(src - objs)
+print(f"  {len(src)} .c présents, {len(objs)} dans kernelsu-objs, {len(dead)} orphelin(s)")
+for d in dead:
+    flag = '  🚨' if 'selinux_hide' in d else '  ⚠️ '
+    print(f"{flag} {d}.c absent de kernelsu-objs")
+# le .c est peut-être #include ailleurs :
+for root, dirs, files in os.walk('drivers/kernelsu', followlinks=True):
+    for f in files:
+        if f.endswith(('.c', '.h')):
+            p = os.path.join(root, f)
+            t = open(p, errors='replace').read()
+            if re.search(r'#include\s*"[^"]*selinux_hide\.c"', t):
+                print(f"  ↪ selinux_hide.c est #include dans {p}")
+PY
+
+  echo ""; echo "=== A1 : selinux_hide (objectif Duck Detector) ==="
+  if [ -f "$KSU_DIR/feature/selinux_hide.c" ]; then
+    sha256sum "$KSU_DIR/feature/selinux_hide.c"
+    wc -l "$KSU_DIR/feature/selinux_hide.c" "$KSU_DIR/feature/selinux_hide.h"
+    grep -n "seqno\|sequence\|policyload\|fake_status\|ksu_fix_access_response\|side.channel" \
+      "$KSU_DIR/feature/selinux_hide.c" | head -25 || true
+    grep -rn "ksu_selinux_hide_init\|SELINUX_HIDE" "$KSU_DIR/core/" "$KSU_DIR/policy/" 2>/dev/null | head -15 || true
+  else
+    echo "  🚨 feature/selinux_hide.c ABSENT"
+  fi
+
+  echo ""; echo "=== A1 : dispatch SuSFS natif ==="
+  grep -n "SUSFS_MAGIC\|CMD_SUSFS_" "$KSU_DIR/supercall/supercall.c" 2>/dev/null | head -30 || true
+  grep -rn "susfs_set_current_proc_umounted\|susfs_is_current_ksu_domain" "$KSU_DIR/" 2>/dev/null | head -15 || true
+
+  echo ""; echo "=== A1 : hooks manuels + compat ==="
+  grep -rn "ksu_handle_sys_reboot\|ksu_handle_setresuid\|ksu_vfs_read_hook" "$KSU_DIR/" 2>/dev/null | head -20 || true
+  sed -n '1,40p' "$KSU_DIR/hook/lsm_hooks.c" 2>/dev/null || true   # PLURIEL sur legacy
+  grep -n "TWA_RESUME\|kvcalloc\|ksu_access_ok\|LINUX_VERSION_CODE" "$KSU_DIR/compat/kernel_compat.h" 2>/dev/null | head -20 || true
+
+  echo ""; echo "=== A1 : garde-fous du Kbuild (à NE JAMAIS neutraliser) ==="
+  grep -n '\$(error\|HAVE_KSU_HOOK\|SUSFS_VERSION\|KSU_COMPAT_' "$KSU_DIR/Kbuild" 2>/dev/null | head -40 || true
+  true
+} 2>&1 | tee -a "$AUDIT"
+
+# ---------- A2 : INTÉGRITÉ DU PATCH SuSFS (avant application) ----------
+python3 - "$SUSFS_PATCH" <<'PYEOF' 2>&1 | tee -a "$AUDIT"
+import re, sys
+t = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+lines = t.split('\n')
+print(f"  patch : {len(lines)} lignes, CRLF={'oui' if chr(13) in t else 'non'}")
+files = re.findall(r'^diff --git a/(\S+)', t, re.M)
+print(f"  patch : {len(files)} fichiers, fs/susfs.c {'présent' if 'fs/susfs.c' in files else 'ABSENT'}")
+bad, cur, i, n = [], None, 0, len(lines)
+while i < n:
+    m = re.match(r'diff --git a/(\S+)', lines[i])
+    if m: cur = m.group(1)
+    h = re.match(r'@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@', lines[i])
+    if h:
+        wo = int(h.group(2) or 1); wn = int(h.group(4) or 1); o = w = 0; i += 1
+        while i < n and (o < wo or w < wn):
+            l = lines[i]
+            if l.startswith('+'): w += 1
+            elif l.startswith('-'): o += 1
+            elif l.startswith('\\'): pass
+            elif l == '' and i == n-1: break
+            elif l.startswith(' ') or l == '': o += 1; w += 1
+            else: break
+            i += 1
+        if o != wo or w != wn: bad.append((cur, lines[i-1][:40], o, wo, w, wn))
+        continue
+    i += 1
+print(f"  ❌ {len(bad)} bloc(s) incohérent(s)" if bad else "  ✅ patch cohérent")
+for b in bad[:8]: print(f"     {b[0]} : lu -{b[2]}/+{b[4]}, annoncé -{b[3]}/+{b[5]}")
+PYEOF
+audit "  SUSFS_VERSION attendu : $(grep -m1 '^#define SUSFS_VERSION' include/linux/susfs.h 2>/dev/null || echo 'header pas encore là')"
+
+# ---------- A3 : ÉTAT .config (après olddefconfig) ----------
+{
+  echo ""; echo "=== A3 : toolchain ==="
+  echo "clang : $(readlink -f "$(command -v clang)")"; clang --version | head -2
+  echo ""; echo "=== A3 : .config ==="
+  grep -E "KSU|SECCOMP|KPROBES|THREAD_INFO_IN_TASK" out/.config | head -50 || true
+  for o in KSU KSU_MANUAL_HOOK KSU_KPROBES_HOOK KSU_SYSCALL_TABLE_HOOK KSU_SUSFS \
+           KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT KSU_SUSFS_TRY_UMOUNT \
+           KSU_SUSFS_SUS_MAP KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MEMFD; do
+    grep -q "^CONFIG_${o}=y" out/.config && echo "  ✅ $o" || echo "  ℹ️  $o inactif/inexistant"
+  done
+  echo ""; echo "=== A3 : fs/susfs.c ==="
+  [ -f fs/susfs.c ] && { wc -l fs/susfs.c; sha256sum fs/susfs.c | cut -c1-16; } || echo "  🚨 absent"
+  grep -m1 '^#define SUSFS_VERSION' include/linux/susfs.h 2>/dev/null || true
+  grep -n 'susfs' fs/Makefile || true
+  true
+} 2>&1 | tee -a "$AUDIT"
+
+# ---------- A4 : CE QUE LE KBUILD A VRAIMENT FAIT + System.map (après build) ----------
+{
+  echo ""; echo "=== A4 : messages \$(info) du Kbuild ==="
+  grep -E "^-- (KernelSU-Next|KSU_NEXT|SUSFS_VERSION|You have not)" build.log | head -40 || true
+  echo ""; echo "=== A4 : backports appliqués par le Kbuild ==="
+  grep -nE "^-- KSU_NEXT: (adding|patching)" build.log | head -30 || true
+  echo ""; echo "=== A4 : symboles dans System.map ==="
+  echo "  susfs_ : $(grep -c ' susfs_' out/System.map || true)   ksu_ : $(grep -c ' ksu_' out/System.map || true)"
+  grep -E " (susfs_init|susfs_add_sus_path|susfs_set_uname|ksu_handle_sys_reboot|ksu_handle_execveat|ksu_selinux_hide_init|path_umount)$" out/System.map || echo "  ⚠️ symboles clés absents"
+  echo "  🚨 si ksu_selinux_hide_init est absent → la feature n'est PAS dans le noyau"
+  true
+} 2>&1 | tee -a "$AUDIT"
+
 # ==================== 8. COMPILATION KSUD ====================
 echo ""
 echo "=== Compilation ksud ==="
