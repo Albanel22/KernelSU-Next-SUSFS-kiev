@@ -19,7 +19,7 @@ set -euo pipefail
 # Épinglé sur le commit du merge de la PR KernelSU-Next #1601 (fix time side-channel
 # detection in selinux hide, upstream tiann/KernelSU#3877 par 5ec1cff), qui cible le
 # même type d'anomalie que "xxksu SELinuxFS transaction-state anomaly" vu par Duck Detector.
-KSU_REF="${KSU_REF:-dev}"
+KSU_REF="${KSU_REF:-v3.4.2}"
 KSUD_FALLBACK_REF="${KSUD_FALLBACK_REF:-v3.4.2}"
 KSU_COMMIT="${KSU_COMMIT:-4c706b5938665866ebe16944a481a7b91e3396af}"
 KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-}"    # vide : ce commit peut différer de l'UAPI 5 attendue en mode official
