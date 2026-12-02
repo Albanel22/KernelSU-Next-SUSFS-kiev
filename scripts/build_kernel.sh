@@ -457,7 +457,7 @@ echo "KSU_REPO_ROOT : ${KSU_REPO_ROOT:-introuvable}"
 
     echo ""
     echo "=== SONDE : où le driver écrit/lit sur selinuxfs (open/write/ioctl) ==="
-    grep -rn "\"/sys/fs/selinux\|selinux_fs\|sel_write\|sel_read" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60
+    grep -rn "\"/sys/fs/selinux\|selinux_fs\|sel_write\|sel_read" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60 || true
 
     echo ""
     echo "=== SONDE : chaînes littérales 'ksu' / 'ksu_file' côté contextes SELinux ==="
