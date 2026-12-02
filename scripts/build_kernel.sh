@@ -21,7 +21,7 @@ set -euo pipefail
 # même type d'anomalie que "xxksu SELinuxFS transaction-state anomaly" vu par Duck Detector.
 KSU_REF="${KSU_REF:-dev}"
 KSUD_FALLBACK_REF="${KSUD_FALLBACK_REF:-v3.4.2}"
-KSU_COMMIT="${KSU_COMMIT:-61422e11332a0db0099a15cdd7fedc0dc3d48fa8}"
+KSU_COMMIT="${KSU_COMMIT:-4c706b5938665866ebe16944a481a7b91e3396af}"
 KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-}"    # vide : ce commit peut différer de l'UAPI 5 attendue en mode official
 # Dépôt alternatif pour le DRIVER (fork avec colle SuSFS). Vide = dépôt officiel + setup.sh.
 # Exemple : KSU_REPO_URL=https://github.com/sidex15/KernelSU-Next.git KSU_REF=<branche> KSU_COMMIT= KSU_EXPECTED_UAPI=
