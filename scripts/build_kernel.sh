@@ -15,14 +15,17 @@ set -euo pipefail
 # Le script de hooks "inline" de Jack n'est PAS utilisé (hooks manuels v2.9 conservés).
 # =============================================================================
 
-# ---- Driver KernelSU-Next ----
-# Épinglé sur le commit du merge de la PR KernelSU-Next #1601 (fix time side-channel
-# detection in selinux hide, upstream tiann/KernelSU#3877 par 5ec1cff), qui cible le
-# même type d'anomalie que "xxksu SELinuxFS transaction-state anomaly" vu par Duck Detector.
-KSU_REF="${KSU_REF:-v3.4.2}"
+# ---- Driver KernelSU-Next (comme v2.9) ----
+# La branche `legacy` a reçu, le 24 sept 2026, un portage des fonctionnalités de `dev`
+# ("kernel: port dev branch features to non-GKI legacy layer") incluant probablement le
+# rework de selinux_hide, puis plusieurs commits de stabilisation (26 sept -> 14 oct) qui
+# corrigent des erreurs de compilation laissées par ce portage. On suit donc la TÊTE de
+# `legacy` (pas de commit figé) pour avoir la version la plus stabilisée, pas un état
+# intermédiaire encore cassé. KSU_COMMIT vide = pas d'épinglage = tête de branche.
+KSU_REF="${KSU_REF:-legacy}"
 KSUD_FALLBACK_REF="${KSUD_FALLBACK_REF:-v3.4.2}"
-KSU_COMMIT="${KSU_COMMIT:-4c706b5938665866ebe16944a481a7b91e3396af}"
-KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-}"    # vide : ce commit peut différer de l'UAPI 5 attendue en mode official
+KSU_COMMIT="${KSU_COMMIT:-}"                  # vide = ne pas épingler : suit la tête de legacy
+KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-}"    # vide = ne pas vérifier : l'UAPI a pu changer depuis 465490a
 # Dépôt alternatif pour le DRIVER (fork avec colle SuSFS). Vide = dépôt officiel + setup.sh.
 # Exemple : KSU_REPO_URL=https://github.com/sidex15/KernelSU-Next.git KSU_REF=<branche> KSU_COMMIT= KSU_EXPECTED_UAPI=
 KSU_REPO_URL="${KSU_REPO_URL:-}"
@@ -472,7 +475,7 @@ echo "KSU_REPO_ROOT : ${KSU_REPO_ROOT:-introuvable}"
     if [ -f "$KSU_DIR/feature/selinux_hide.c" ]; then
         echo "fichier : $KSU_DIR/feature/selinux_hide.c"
         sha256sum "$KSU_DIR/feature/selinux_hide.c" 2>/dev/null || true
-        grep -n "backup_sepolicy\|my_write_context\|my_write_access\|my_setprocattr\|RCU\|side.channel\|side_channel" "$KSU_DIR/feature/selinux_hide.c" 2>/dev/null | head -40 || true
+        grep -n "backup_sepolicy\|my_write_context\|my_write_access\|my_setprocattr\|RCU\|side.channel\|side_channel\|retry.*context\|selinux_ss" "$KSU_DIR/feature/selinux_hide.c" 2>/dev/null | head -40 || true
     else
         echo "⚠️  $KSU_DIR/feature/selinux_hide.c introuvable : la fonctionnalité selinux_hide n'existe peut-être pas dans ce checkout"
     fi
