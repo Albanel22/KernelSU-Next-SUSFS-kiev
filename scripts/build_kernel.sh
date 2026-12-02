@@ -15,11 +15,14 @@ set -euo pipefail
 # Le script de hooks "inline" de Jack n'est PAS utilisé (hooks manuels v2.9 conservés).
 # =============================================================================
 
-# ---- Driver KernelSU-Next (comme v2.9) ----
-KSU_REF="${KSU_REF:-legacy}"
+# ---- Driver KernelSU-Next ----
+# Épinglé sur le commit du merge de la PR KernelSU-Next #1601 (fix time side-channel
+# detection in selinux hide, upstream tiann/KernelSU#3877 par 5ec1cff), qui cible le
+# même type d'anomalie que "xxksu SELinuxFS transaction-state anomaly" vu par Duck Detector.
+KSU_REF="${KSU_REF:-dev}"
 KSUD_FALLBACK_REF="${KSUD_FALLBACK_REF:-v3.4.2}"
-KSU_COMMIT="${KSU_COMMIT:-465490a}"           # vide = ne pas épingler
-KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-5}"   # vide = ne pas vérifier l'UAPI
+KSU_COMMIT="${KSU_COMMIT:-61422e11332a0db0099a15cdd7fedc0dc3d48fa8}"
+KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-}"    # vide : ce commit peut différer de l'UAPI 5 attendue en mode official
 # Dépôt alternatif pour le DRIVER (fork avec colle SuSFS). Vide = dépôt officiel + setup.sh.
 # Exemple : KSU_REPO_URL=https://github.com/sidex15/KernelSU-Next.git KSU_REF=<branche> KSU_COMMIT= KSU_EXPECTED_UAPI=
 KSU_REPO_URL="${KSU_REPO_URL:-}"
@@ -463,6 +466,21 @@ echo "KSU_REPO_ROOT : ${KSU_REPO_ROOT:-introuvable}"
     echo ""
     echo "=== SONDE : fonctions candidates à l'origine du same-FD early-return ==="
     grep -rn "setup_selinux\|is_ksu_domain\|ksu_sid\|secctx\|security_secid_to_secctx" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60
+
+    echo ""
+    echo "=== SONDE : présence du correctif anti-timing selinux_hide (KSUN#1601 / upstream#3877) ==="
+    if [ -f "$KSU_DIR/feature/selinux_hide.c" ]; then
+        echo "fichier : $KSU_DIR/feature/selinux_hide.c"
+        sha256sum "$KSU_DIR/feature/selinux_hide.c" 2>/dev/null || true
+        grep -n "backup_sepolicy\|my_write_context\|my_write_access\|my_setprocattr\|RCU\|side.channel\|side_channel" "$KSU_DIR/feature/selinux_hide.c" 2>/dev/null | head -40
+    else
+        echo "⚠️  $KSU_DIR/feature/selinux_hide.c introuvable : la fonctionnalité selinux_hide n'existe peut-être pas dans ce checkout"
+    fi
+
+    echo ""
+    echo "=== SONDE : interaction selinux_hide <-> CONFIG_KSU_SUSFS (opt-in / no-op connu) ==="
+    grep -rn -i "alongside susfs\|susfs is built in\|susfs.*no-op\|skip.*selinux_hide\|selinux_hide.*skip" "$KSU_DIR/feature/selinux_hide.c" "$KSU_DIR/Kconfig" 2>/dev/null | head -20
+    grep -rn "^config .*SELINUX" "$KSU_DIR/Kconfig" 2>/dev/null | head -20
     true
 } 2>&1 | tee -a "$AUDIT"
 
@@ -1240,4 +1258,8 @@ cp kernel_sources/build.log output/
 cp "$GITHUB_WORKSPACE/ksud" output/ksud 2>/dev/null || true
 echo ""
 echo "=== BUILD TERMINÉ ${VER} (KernelSU-Next $KSU_REF + SuSFS 2.3.0) ==="
+echo "⚠️  Après flash et boot, vérifier sur le téléphone :"
+echo "    su -c \"dmesg | grep -i selinux_hide\""
+echo "    -> si rien, ou un message de skip lié à SuSFS : la fonctionnalité est inactive,"
+echo "       le correctif anti-timing ne change alors rien à l'anomalie Duck Detector."
 ls -lh output/
