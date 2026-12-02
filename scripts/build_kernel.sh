@@ -19,7 +19,7 @@ set -euo pipefail
 # Épinglé sur le commit du merge de la PR KernelSU-Next #1601 (fix time side-channel
 # detection in selinux hide, upstream tiann/KernelSU#3877 par 5ec1cff), qui cible le
 # même type d'anomalie que "xxksu SELinuxFS transaction-state anomaly" vu par Duck Detector.
-KSU_REF="${KSU_REF:-dev}"
+KSU_REF="${KSU_REF:-v3.4.2}"
 KSUD_FALLBACK_REF="${KSUD_FALLBACK_REF:-v3.4.2}"
 KSU_COMMIT="${KSU_COMMIT:-4c706b5938665866ebe16944a481a7b91e3396af}"
 KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-}"    # vide : ce commit peut différer de l'UAPI 5 attendue en mode official
@@ -453,34 +453,34 @@ echo "KSU_REPO_ROOT : ${KSU_REPO_ROOT:-introuvable}"
 {
     echo ""
     echo "=== SONDE : fichiers touchant selinuxfs / contextes KSU ==="
-    grep -rln "selinuxfs\|security_secctx_to_secid\|avc_has_perm\|selinux_state" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | sort
+    grep -rln "selinuxfs\|security_secctx_to_secid\|avc_has_perm\|selinux_state" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | sort || true
 
     echo ""
     echo "=== SONDE : où le driver écrit/lit sur selinuxfs (open/write/ioctl) ==="
-    grep -rn "\"/sys/fs/selinux\|selinux_fs\|sel_write\|sel_read" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60
+    grep -rn "\"/sys/fs/selinux\|selinux_fs\|sel_write\|sel_read" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60 || true
 
     echo ""
     echo "=== SONDE : chaînes littérales 'ksu' / 'ksu_file' côté contextes SELinux ==="
-    grep -rn '"ksu"\|"ksu_file"\|u:r:ksu\|u:object_r:ksu_file' "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -40
+    grep -rn '"ksu"\|"ksu_file"\|u:r:ksu\|u:object_r:ksu_file' "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -40 || true
 
     echo ""
     echo "=== SONDE : fonctions candidates à l'origine du same-FD early-return ==="
-    grep -rn "setup_selinux\|is_ksu_domain\|ksu_sid\|secctx\|security_secid_to_secctx" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60
+    grep -rn "setup_selinux\|is_ksu_domain\|ksu_sid\|secctx\|security_secid_to_secctx" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60 || true
 
     echo ""
     echo "=== SONDE : présence du correctif anti-timing selinux_hide (KSUN#1601 / upstream#3877) ==="
     if [ -f "$KSU_DIR/feature/selinux_hide.c" ]; then
         echo "fichier : $KSU_DIR/feature/selinux_hide.c"
         sha256sum "$KSU_DIR/feature/selinux_hide.c" 2>/dev/null || true
-        grep -n "backup_sepolicy\|my_write_context\|my_write_access\|my_setprocattr\|RCU\|side.channel\|side_channel" "$KSU_DIR/feature/selinux_hide.c" 2>/dev/null | head -40
+        grep -n "backup_sepolicy\|my_write_context\|my_write_access\|my_setprocattr\|RCU\|side.channel\|side_channel" "$KSU_DIR/feature/selinux_hide.c" 2>/dev/null | head -40 || true
     else
         echo "⚠️  $KSU_DIR/feature/selinux_hide.c introuvable : la fonctionnalité selinux_hide n'existe peut-être pas dans ce checkout"
     fi
 
     echo ""
     echo "=== SONDE : interaction selinux_hide <-> CONFIG_KSU_SUSFS (opt-in / no-op connu) ==="
-    grep -rn -i "alongside susfs\|susfs is built in\|susfs.*no-op\|skip.*selinux_hide\|selinux_hide.*skip" "$KSU_DIR/feature/selinux_hide.c" "$KSU_DIR/Kconfig" 2>/dev/null | head -20
-    grep -rn "^config .*SELINUX" "$KSU_DIR/Kconfig" 2>/dev/null | head -20
+    grep -rn -i "alongside susfs\|susfs is built in\|susfs.*no-op\|skip.*selinux_hide\|selinux_hide.*skip" "$KSU_DIR/feature/selinux_hide.c" "$KSU_DIR/Kconfig" 2>/dev/null | head -20 || true
+    grep -rn "^config .*SELINUX" "$KSU_DIR/Kconfig" 2>/dev/null | head -20 || true
     true
 } 2>&1 | tee -a "$AUDIT"
 
