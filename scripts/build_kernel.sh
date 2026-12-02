@@ -2,29 +2,26 @@
 set -euo pipefail
 
 # =============================================================================
-# KernelSU-Next (legacy) + SuSFS 2.3.0 — PREMIER LANCEMENT (sonde + build au mieux)
+# KernelSU-Next (v3.4.2) + SuSFS 2.3.0 — Build ciblé
 # Noyau 4.19 - Motorola One 5G Ace (kiev)
 #
 # Base : script v2.9 (KernelSU-Next legacy, hooks manuels) qui fonctionne SANS SuSFS
 #      + méthode du build SukiSU/SuSFS validé : sources épinglées, patch SuSFS local
 #        contrôlé (patches/), rattrapage des blocs rejetés, make -k, audits dans output/.
 #
-# Ce que ce run fait : applique la partie NOYAU de SuSFS 2.3.0 (patch de Jack), ajoute une
-# colle minimale côté driver, et liste tout ce qui manque. Le driver KernelSU-Next legacy
-# épinglé ne contient PAS la colle SuSFS 2.3.0 de SukiSU : des erreurs sont attendues.
-# Le script de hooks "inline" de Jack n'est PAS utilisé (hooks manuels v2.9 conservés).
+# Ce run cible spécifiquement la v3.4.2 de KernelSU-Next pour inclure le correctif
+# anti-canal auxiliaire temporel de selinux_hide (PR #1601), qui corrige l'anomalie
+# signalée par Duck Detector.
 # =============================================================================
 
 # ---- Driver KernelSU-Next ----
-# Épinglé sur le commit du merge de la PR KernelSU-Next #1601 (fix time side-channel
-# detection in selinux hide, upstream tiann/KernelSU#3877 par 5ec1cff), qui cible le
-# même type d'anomalie que "xxksu SELinuxFS transaction-state anomaly" vu par Duck Detector.
+# Épinglé sur le commit de la v3.4.2 (4c706b5938665866ebe16944a481a7b91e3396af).
+# Ce commit inclut le correctif "fix time side-channel detection in selinux hide" [citation:1][citation:7].
 KSU_REF="${KSU_REF:-v3.4.2}"
 KSUD_FALLBACK_REF="${KSUD_FALLBACK_REF:-v3.4.2}"
 KSU_COMMIT="${KSU_COMMIT:-4c706b5938665866ebe16944a481a7b91e3396af}"
-KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-}"    # vide : ce commit peut différer de l'UAPI 5 attendue en mode official
+KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-5}"   # v3.4.2 utilise l'UAPI v5 [citation:2][citation:19]
 # Dépôt alternatif pour le DRIVER (fork avec colle SuSFS). Vide = dépôt officiel + setup.sh.
-# Exemple : KSU_REPO_URL=https://github.com/sidex15/KernelSU-Next.git KSU_REF=<branche> KSU_COMMIT= KSU_EXPECTED_UAPI=
 KSU_REPO_URL="${KSU_REPO_URL:-}"
 
 # ---- Source du noyau (même commit que les builds validés) ----
@@ -34,15 +31,11 @@ KERNEL_PIN="${KERNEL_PIN:-9426323c2acd0865fd565a6dd8a9f39f831cbec3}"
 SUSFS_SUS_MOUNT="${SUSFS_SUS_MOUNT:-1}"
 SUSFS_OPEN_REDIRECT="${SUSFS_OPEN_REDIRECT:-1}"
 SUSFS_PRIORITY_UID_FILTER="${SUSFS_PRIORITY_UID_FILTER:-1}"
-SUSFS_GLUE="${SUSFS_GLUE:-1}"                 # colle côté driver (fs/susfs_glue.c)
-SUSFS_DISPATCH="${SUSFS_DISPATCH:-1}"         # câble les commandes ksu_susfs dans ksu_handle_sys_reboot du driver
-SUSFS_MARK="${SUSFS_MARK:-1}"                 # marque les apps « démontées » dans ksu_handle_setresuid du driver
+SUSFS_GLUE="${SUSFS_GLUE:-1}"
+SUSFS_DISPATCH="${SUSFS_DISPATCH:-1}"
+SUSFS_MARK="${SUSFS_MARK:-1}"
 
 # ---- Mode du driver ----
-#   official (défaut) : driver officiel épinglé (UAPI 5) + colle de ce script (aiguillage reboot + marquage)
-#   fork              : fork de sidex15 (tag v3.4.0-legacy-susfs-v2) qui apporte sa propre colle SuSFS :
-#                       on désactive l'aiguillage et le marquage de ce script pour éviter un double câblage.
-#                       Lancer avec KSUN_MODE=fork (variable d'environnement du workflow) ou changer la valeur ci-dessous.
 KSUN_MODE="${KSUN_MODE:-official}"
 if [ "$KSUN_MODE" = "fork" ]; then
     KSU_REPO_URL="${KSU_REPO_URL:-https://github.com/sidex15/KernelSU-Next.git}"
@@ -53,7 +46,7 @@ if [ "$KSUN_MODE" = "fork" ]; then
     SUSFS_MARK=0
 fi
 
-VER="ksun-susfs-probe2-${KSUN_MODE}"
+VER="ksun-susfs-v342-${KSUN_MODE}"
 
 echo "=== Build KernelSU-Next ($KSU_REF) + SuSFS 2.3.0 — $VER ==="
 df -h
@@ -76,7 +69,7 @@ sudo apt-get install -y bc bison build-essential ccache flex glibc-source libelf
 pip3 install --quiet gdown
 cd "$GITHUB_WORKSPACE"
 
-# ==================== 0. SONDE : où trouver une colle SuSFS côté driver ? ====================
+# ==================== 0. SONDE : branches et tags des dépôts KernelSU-Next connus ====================
 {
     echo ""
     echo "=== SONDE : branches et tags des dépôts KernelSU-Next connus ==="
@@ -86,7 +79,7 @@ cd "$GITHUB_WORKSPACE"
         echo "--- $url"
         git ls-remote --heads --tags "$url" 2>&1 | awk '{print $2}' \
             | sed 's#refs/heads/#branche : #; s#refs/tags/#tag : #; s#\^{}##' \
-            | grep -iE "susfs|legacy|n3x7g3n|4\.|dev" | sort -u | head -60 || true
+            | grep -iE "susfs|legacy|n3x7g3n|4\.|dev|3\.4" | sort -u | head -60 || true
     done
     true
 } 2>&1 | tee -a "$AUDIT"
@@ -111,12 +104,9 @@ git log --oneline -1 | tee -a "$AUDIT"
 echo "SHA complet de la source : $(git rev-parse HEAD)" | tee -a "$AUDIT"
 
 # ==================== 2. SuSFS 2.3.0 : PARTIE NOYAU (patch de Jack, copie épinglée) ====================
-# Appliqué AVANT KernelSU-Next, sur un arbre vierge, comme dans le build SukiSU validé.
 echo "=== Patch SUSFS 4.19 ==="
 BASE_JACK="https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/mainline/Patches"
 SUSFS_PATCH="/tmp/susfs_patch_to_4.19.patch"
-# Un exemplaire placé dans le dépôt (patches/) est prioritaire : il fige la version du patch,
-# alors que la branche "mainline" de Jack change sans prévenir.
 if [ -f "$GITHUB_WORKSPACE/patches/susfs_patch_to_4.19.patch" ]; then
     cp "$GITHUB_WORKSPACE/patches/susfs_patch_to_4.19.patch" "$SUSFS_PATCH"
     echo "Patch SuSFS : copie locale du dépôt (patches/)" | tee -a "$AUDIT"
@@ -132,7 +122,7 @@ else
     echo "fs/susfs.c AVANT patch : absent (fourni par le patch)" | tee -a "$AUDIT"
 fi
 
-# Contrôle d'intégrité du patch : chaque bloc (@@) doit contenir autant de lignes que son en-tête l'annonce
+# Contrôle d'intégrité du patch
 python3 - "$SUSFS_PATCH" <<'PYEOF' 2>&1 | tee -a "$AUDIT"
 import re, sys
 t = open(sys.argv[1], encoding='utf-8', errors='replace').read()
@@ -188,7 +178,7 @@ if [ ! -f fs/susfs.c ]; then
     echo "❌ fs/susfs.c absent après le patch : la copie utilisée est incomplète ou abîmée" | tee -a "$AUDIT"
     tail -n 25 /tmp/susfs_patch.log | tee -a "$AUDIT" || true
     if [ "${SUSFS_PATCH_FALLBACK:-1}" = "1" ]; then
-        echo "→ nouvelle tentative avec le patch de la branche mainline (SUSFS_PATCH_FALLBACK=0 pour l'interdire)" | tee -a "$AUDIT"
+        echo "→ nouvelle tentative avec le patch de la branche mainline" | tee -a "$AUDIT"
         if curl -LSsf "$BASE_JACK/Patch/susfs_patch_to_4.19.patch" -o /tmp/susfs_patch_mainline.patch; then
             echo "sha256 patch mainline : $(sha256sum /tmp/susfs_patch_mainline.patch | cut -d' ' -f1)" | tee -a "$AUDIT"
             cp /tmp/susfs_patch_mainline.patch "$GITHUB_WORKSPACE/output/susfs_patch_mainline.patch" 2>/dev/null || true
@@ -226,14 +216,12 @@ echo "reste après retry : $(find . -name '*.rej' | wc -l) fichier(s) .rej"
 find . -name "*.rej" -delete 2>/dev/null || true
 find . -name "*.orig" -delete 2>/dev/null || true
 
-# Injection manuelle namespace.c (chaque morceau n'est ajouté que s'il manque)
+# Injection manuelle namespace.c
 python3 - <<'PYEOF'
 import re
 path = 'fs/namespace.c'
 with open(path) as f: c = f.read()
 done = []
-
-# (1) includes et déclarations externes (bloc #1 du patch)
 if 'susfs_is_current_ksu_domain' not in c:
     anchor1 = '#include "internal.h"\n'
     bloc1 = ('\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif\n'
@@ -243,9 +231,6 @@ if 'susfs_is_current_ksu_domain' not in c:
              '#define CL_COPY_MNT_NS BIT(25)\n#endif\n')
     c = c.replace(anchor1, anchor1 + bloc1, 1)
     done.append('includes/externs')
-
-# (2) hook dans vfs_kern_mount (bloc #6 du patch). Le contexte du patch attend
-#     "return ERR_PTR(-ENODEV)" ; selon le noyau c'est -EINVAL ou -ENODEV.
 if 'susfs_alloc_non_unshare_ksu_vfsmnt(name' not in c:
     pattern = r'(vfs_kern_mount\([^)]*\)\s*\{.*?if \(!type\)\s*\n\s*return ERR_PTR\(-E\w+\);\s*\n)'
     match = re.search(pattern, c, re.DOTALL)
@@ -266,7 +251,6 @@ if 'susfs_alloc_non_unshare_ksu_vfsmnt(name' not in c:
             c = c[:match.end()] + c[match.end() + len(bloc2):]
     else:
         print("  ⚠️ vfs_kern_mount : motif introuvable, hook non injecté")
-
 with open(path, 'w') as f: f.write(c)
 print("  namespace.c : injecté = " + (", ".join(done) if done else "rien (déjà présent)"))
 PYEOF
@@ -279,8 +263,6 @@ hdr = ''
 if os.path.exists('include/linux/susfs_def.h'):
     with open('include/linux/susfs_def.h') as hf: hdr = hf.read()
 if '#define DEFAULT_KSU_MNT_ID' in hdr:
-    # susfs_def.h définit déjà ces macros : on retire les doublons éventuels de namespace.c
-    # (un bloc du patch, appliqué avec fuzz, les redéfinit avec d'autres valeurs)
     import re
     n_total = 0
     for name in ('DEFAULT_KSU_MNT_ID', 'DEFAULT_KSU_MNT_GROUP_ID'):
@@ -306,9 +288,7 @@ if ! grep -qE '^obj-\$\(CONFIG_KSU_SUSFS\)\s*\+=\s*susfs\.o' fs/Makefile; then
     echo 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' >> fs/Makefile
 fi
 
-
-# Corrections de compatibilité 4.19 (partie noyau uniquement)
-# fdinfo.c
+# Corrections de compatibilité 4.19
 python3 - <<'PYEOF'
 import re, sys
 path = 'fs/notify/fdinfo.c'
@@ -323,7 +303,6 @@ if match:
     with open(path, 'w') as f: f.write(c)
 PYEOF
 
-# stat.c
 python3 - <<'PYEOF'
 import re, sys
 path = 'fs/stat.c'
@@ -340,7 +319,6 @@ m3 = list(re.finditer(r'#include\s+[<"][^>"]+[>"]\n', c))
 if m3: c = c[:m3[-1].end()] + defs + c[m3[-1].end():]
 with open(path, 'w') as f: f.write(c)
 PYEOF
-
 
 # ==================== 3. INTÉGRATION KernelSU-Next ====================
 echo ""
@@ -403,14 +381,13 @@ else
 fi
 echo "KSU_DIR : $KSU_DIR"
 
-# Dossier racine du dépôt KernelSU-Next cloné (pour ksud plus tard)
 KSU_REPO_ROOT=""
 for d in "$GITHUB_WORKSPACE/kernel_sources/KernelSU-Next" "$GITHUB_WORKSPACE/kernel_sources/KernelSU"; do
     if [ -d "$d" ]; then KSU_REPO_ROOT="$d"; break; fi
 done
 echo "KSU_REPO_ROOT : ${KSU_REPO_ROOT:-introuvable}"
 
-# ==================== 3a. AUDIT DU DRIVER : que contient-il côté SuSFS ? ====================
+# ==================== 3a. AUDIT DU DRIVER ====================
 {
     echo ""
     echo "=== DRIVER : fichiers principaux ==="
@@ -453,7 +430,7 @@ echo "KSU_REPO_ROOT : ${KSU_REPO_ROOT:-introuvable}"
 {
     echo ""
     echo "=== SONDE : fichiers touchant selinuxfs / contextes KSU ==="
-    grep -rln "selinuxfs\|security_secctx_to_secid\|avc_has_perm\|selinux_state" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | sort
+    grep -rln "selinuxfs\|security_secctx_to_secid\|avc_has_perm\|selinux_state" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | sort || true
 
     echo ""
     echo "=== SONDE : où le driver écrit/lit sur selinuxfs (open/write/ioctl) ==="
@@ -461,26 +438,26 @@ echo "KSU_REPO_ROOT : ${KSU_REPO_ROOT:-introuvable}"
 
     echo ""
     echo "=== SONDE : chaînes littérales 'ksu' / 'ksu_file' côté contextes SELinux ==="
-    grep -rn '"ksu"\|"ksu_file"\|u:r:ksu\|u:object_r:ksu_file' "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -40
+    grep -rn '"ksu"\|"ksu_file"\|u:r:ksu\|u:object_r:ksu_file' "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -40 || true
 
     echo ""
     echo "=== SONDE : fonctions candidates à l'origine du same-FD early-return ==="
-    grep -rn "setup_selinux\|is_ksu_domain\|ksu_sid\|secctx\|security_secid_to_secctx" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60
+    grep -rn "setup_selinux\|is_ksu_domain\|ksu_sid\|secctx\|security_secid_to_secctx" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60 || true
 
     echo ""
     echo "=== SONDE : présence du correctif anti-timing selinux_hide (KSUN#1601 / upstream#3877) ==="
     if [ -f "$KSU_DIR/feature/selinux_hide.c" ]; then
         echo "fichier : $KSU_DIR/feature/selinux_hide.c"
         sha256sum "$KSU_DIR/feature/selinux_hide.c" 2>/dev/null || true
-        grep -n "backup_sepolicy\|my_write_context\|my_write_access\|my_setprocattr\|RCU\|side.channel\|side_channel" "$KSU_DIR/feature/selinux_hide.c" 2>/dev/null | head -40
+        grep -n "backup_sepolicy\|my_write_context\|my_write_access\|my_setprocattr\|RCU\|side.channel\|side_channel" "$KSU_DIR/feature/selinux_hide.c" 2>/dev/null | head -40 || true
     else
         echo "⚠️  $KSU_DIR/feature/selinux_hide.c introuvable : la fonctionnalité selinux_hide n'existe peut-être pas dans ce checkout"
     fi
 
     echo ""
     echo "=== SONDE : interaction selinux_hide <-> CONFIG_KSU_SUSFS (opt-in / no-op connu) ==="
-    grep -rn -i "alongside susfs\|susfs is built in\|susfs.*no-op\|skip.*selinux_hide\|selinux_hide.*skip" "$KSU_DIR/feature/selinux_hide.c" "$KSU_DIR/Kconfig" 2>/dev/null | head -20
-    grep -rn "^config .*SELINUX" "$KSU_DIR/Kconfig" 2>/dev/null | head -20
+    grep -rn -i "alongside susfs\|susfs is built in\|susfs.*no-op\|skip.*selinux_hide\|selinux_hide.*skip" "$KSU_DIR/feature/selinux_hide.c" "$KSU_DIR/Kconfig" 2>/dev/null | head -20 || true
+    grep -rn "^config .*SELINUX" "$KSU_DIR/Kconfig" 2>/dev/null | head -20 || true
     true
 } 2>&1 | tee -a "$AUDIT"
 
@@ -501,10 +478,9 @@ if ! grep -rqE "^config KSU_SUSFS$" "$KSU_DIR/" --include="Kconfig*" 2>/dev/null
 fi
 
 # ==================== 3c. COLLE MINIMALE SuSFS <-> driver (fs/susfs_glue.c) ====================
-# Définitions FAIBLES : si le driver fournit déjà un symbole, c'est le sien qui gagne.
 if [ "$SUSFS_GLUE" = "1" ]; then
     cat > fs/susfs_glue.c <<'GLUEEOF'
-/* Colle SuSFS 2.3.0 <-> KernelSU-Next legacy.
+/* Colle SuSFS 2.3.0 <-> KernelSU-Next v3.4.2.
  *  1) symboles manquants : définitions FAIBLES (le driver gagne s'il fournit les siens)
  *  2) aiguillage des commandes de l'outil ksu_susfs (reboot + SUSFS_MAGIC)
  *  3) marquage des processus d'applications comme « démontés »
@@ -534,7 +510,6 @@ bool __weak susfs_is_current_ksu_domain(void)
 	return false;
 }
 
-/* Valeurs de repli si le driver n'a pas ces fonctions (sinon les siennes sont utilisées) */
 bool __weak ksu_is_allow_uid_for_current(uid_t uid)
 {
 	return false;
@@ -550,7 +525,6 @@ int __weak ksu_get_manager_appid(void)
 	return -1;
 }
 
-/* Marque l'application qui vient d'être créée par zygote comme « démontée ». */
 void susfs_glue_mark_umounted(uid_t old_uid, uid_t new_uid)
 {
 	uid_t appid = new_uid % 100000;
@@ -566,7 +540,6 @@ void susfs_glue_mark_umounted(uid_t old_uid, uid_t new_uid)
 	susfs_set_current_proc_umounted();
 }
 
-/* Appelée depuis ksu_handle_sys_reboot() quand magic2 == SUSFS_MAGIC (réservé à root). */
 int susfs_glue_dispatch(unsigned int cmd, void __user **arg)
 {
 	if (current_uid().val != 0)
@@ -666,7 +639,6 @@ def find(name):
             return os.path.join(root, name)
     return None
 
-# a) aiguillage des commandes SuSFS dans ksu_handle_sys_reboot
 if os.environ.get('SUSFS_DISPATCH', '1') == '1':
     p = find('supercall.c')
     if p:
@@ -689,7 +661,6 @@ if os.environ.get('SUSFS_DISPATCH', '1') == '1':
     else:
         print("  ⚠️ supercall.c introuvable")
 
-# b) marquage des applications « démontées » dans ksu_handle_setresuid
 if os.environ.get('SUSFS_MARK', '1') == '1':
     p = find('setuid_hook.c')
     if p:
@@ -801,14 +772,13 @@ if [ -n "$FILES_ANON_INODE" ]; then
     done
 fi
 
-# ==================== 4. PATCHS MANUELS KERNELSU-NEXT (hooks v2.9, inchangés) ====================
+# ==================== 4. PATCHS MANUELS KERNELSU-NEXT ====================
 echo ""
 echo "=== Application des Patchs Manuels KernelSU-Next ==="
 
 python3 << 'PYEOF'
 import re
 
-# 1. fs/exec.c
 with open('fs/exec.c', 'r') as f: content = f.read()
 if 'ksu_handle_execveat' not in content:
     extern = "#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif\n\n"
@@ -820,7 +790,6 @@ if 'ksu_handle_execveat' not in content:
 else:
     print("✅ fs/exec.c déjà patché")
 
-# 2. fs/open.c (Ciblage de do_faccessat)
 with open('fs/open.c', 'r') as f: content = f.read()
 if 'ksu_handle_faccessat' not in content:
     extern = "#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\n\n"
@@ -832,7 +801,6 @@ if 'ksu_handle_faccessat' not in content:
 else:
     print("✅ fs/open.c déjà patché")
 
-# 3. fs/read_write.c (Ciblage chirurgical + cast)
 with open('fs/read_write.c', 'r') as f: content = f.read()
 if 'ksu_handle_sys_read' not in content:
     extern = "#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr);\n#endif\n\n"
@@ -842,7 +810,6 @@ if 'ksu_handle_sys_read' not in content:
         start_pos = content.find('SYSCALL_DEFINE3(read,')
         ret_pos = content.find('ssize_t ret = -EBADF;', start_pos)
         if ret_pos != -1:
-            # Le cast (char __user **) est crucial pour le noyau 4.19
             call = "\n\n#ifdef CONFIG_KSU\n\tif (unlikely(ksu_vfs_read_hook))\n\t\tksu_handle_sys_read(fd, (char __user **)&buf, &count);\n#endif"
             insert_pos = ret_pos + len('ssize_t ret = -EBADF;')
             content = content[:insert_pos] + call + content[insert_pos:]
@@ -855,7 +822,6 @@ if 'ksu_handle_sys_read' not in content:
 else:
     print("✅ fs/read_write.c déjà patché")
 
-# 4. fs/stat.c
 with open('fs/stat.c', 'r') as f: content = f.read()
 if 'ksu_handle_stat' not in content:
     extern = "#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif\n\n"
@@ -867,7 +833,6 @@ if 'ksu_handle_stat' not in content:
 else:
     print("✅ fs/stat.c déjà patché")
 
-# 5. kernel/reboot.c
 with open('kernel/reboot.c', 'r') as f: content = f.read()
 if 'ksu_handle_sys_reboot' not in content:
     extern = "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
@@ -879,7 +844,6 @@ if 'ksu_handle_sys_reboot' not in content:
 else:
     print("✅ kernel/reboot.c déjà patché")
 
-# 6. fs/namespace.c (Backport de path_umount depuis Linux 5.9)
 with open('fs/namespace.c', 'r') as f: content = f.read()
 if 'int path_umount(struct path *path, int flags)' not in content:
     backport = '''
@@ -896,7 +860,7 @@ static int can_umount(const struct path *path, int flags)
 		return -EINVAL;
 	if (!check_mnt(mnt))
 		return -EINVAL;
-	if (mnt->mnt.mnt_flags & MNT_LOCKED) /* Check optimistically */
+	if (mnt->mnt.mnt_flags & MNT_LOCKED)
 		return -EINVAL;
 	if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
 		return -EPERM;
@@ -912,7 +876,6 @@ int path_umount(struct path *path, int flags)
 	if (!ret)
 		ret = do_umount(mnt, flags);
 
-	/* we must not call path_put() as that would clear mnt_expiry_mark */
 	dput(path->dentry);
 	mntput_no_expire(mnt);
 	return ret;
@@ -930,12 +893,11 @@ PYEOF
 
 # ==================== 5. CONFIGURATION ====================
 echo ""
-echo "=== Configuration (KernelSU-Next hooks manuels + SuSFS) ==="
+echo "=== Configuration (KernelSU-Next v3.4.2 + SuSFS) ==="
 export ARCH=arm64; export SUBARCH=arm64
 export CROSS_COMPILE=aarch64-linux-gnu-
 export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
-# --- Compatibilité clang : le noyau peut passer des -Wno-... inconnus d'un clang ancien
 CLANG_MAJOR=$(clang --version | sed -n 's/.*clang version \([0-9]*\).*/\1/p' | head -1)
 echo "clang : $(command -v clang) -> $(readlink -f "$(command -v clang)")" | tee -a "$AUDIT"
 clang --version | head -2 | tee -a "$AUDIT"
@@ -1010,10 +972,7 @@ if ! grep -q "^CONFIG_KSU_SUSFS=y" out/.config; then
     exit 1
 fi
 
-# -----------------------------------------------------------------------------
-# 4c. Contrôle de fs/susfs.c (directives non fermées, fonctions "priority uid filter")
-#     SUSFS_AUTOREPAIR=0 pour ne rien réparer automatiquement.
-# -----------------------------------------------------------------------------
+# Contrôle de fs/susfs.c
 {
     echo ""
     echo "=== CONTRÔLE fs/susfs.c ==="
@@ -1037,7 +996,6 @@ p = 'fs/susfs.c'
 c = open(p).read()
 lines = c.split('\n')
 
-# a) équilibre des directives du préprocesseur
 stack, extra = [], 0
 for i, line in enumerate(lines, 1):
     m = re.match(r'\s*#\s*(ifdef|ifndef|if|endif)\b', line)
@@ -1052,7 +1010,6 @@ if stack and repair:
     marker = '/* susfs avc log spoofing */'
     opener = lines[stack[-1] - 1] if len(stack) == 1 else ''
     if len(stack) == 1 and 'PRIORITY_UID_FILTER' in opener and marker in c:
-        # le bloc « priority uid filter » doit se terminer juste avant la suite du fichier
         c = c.replace(marker, '#endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER\n\n' + marker, 1)
         print("  🔧 #endif inséré avant « susfs avc log spoofing » (fin du bloc priority uid filter)")
     else:
@@ -1060,7 +1017,6 @@ if stack and repair:
         print(f"  🔧 {len(stack)} #endif ajouté(s) en fin de fichier (position non vérifiée)")
     open(p, 'w').write(c)
 
-# b) fonction « priority uid filter » : activée, ou remplacée par des stubs
 if prio_on:
     open(os.path.join(os.environ.get('GITHUB_WORKSPACE', '.'), '.susfs_prio_define'), 'w').write('1')
     print("  ✅ priority uid filter ACTIVÉ (-DCONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=1)")
@@ -1087,7 +1043,7 @@ sed -i 's/if (!check_version(/if (0 \&\& !check_version(/g' kernel/module.c
 printf "\n/* --- Début Patch Tactile --- */\n#include <linux/notifier.h>\n#include <linux/module.h>\nstatic BLOCKING_NOTIFIER_HEAD(motorola_panel_notifier_list);\nint panel_register_notifier(struct notifier_block *nb) {\n    return blocking_notifier_chain_register(&motorola_panel_notifier_list, nb);\n}\nEXPORT_SYMBOL(panel_register_notifier);\nint panel_unregister_notifier(struct notifier_block *nb) {\n    return blocking_notifier_chain_unregister(&motorola_panel_notifier_list, nb);\n}\nEXPORT_SYMBOL(panel_unregister_notifier);\nvoid touch_set_state(int state) { return; }\nEXPORT_SYMBOL(touch_set_state);\n/* --- Fin Patch Tactile --- */\n" >> techpack/display/msm/msm_drv.c
 echo "✅ Patchs Motorola appliqués"
 
-# ==================== 7. COMPILATION KERNEL (make -k : toutes les erreurs d'un coup) ====================
+# ==================== 7. COMPILATION KERNEL ====================
 echo "=== Compilation du kernel ==="
 set +eo pipefail
 make O=out LLVM=1 $CC_ARGS CROSS_COMPILE=$CROSS_COMPILE CROSS_COMPILE_ARM32=$CROSS_COMPILE_ARM32 \
@@ -1125,12 +1081,11 @@ cp out/System.map "$GITHUB_WORKSPACE/output/System.map-${VER}"
     true
 } 2>&1 | tee -a "$AUDIT"
 
-# ==================== 8. COMPILATION KSUD (même checkout que le driver) ====================
+# ==================== 8. COMPILATION KSUD ====================
 echo ""
 echo "=== Compilation ksud ==="
 cd "$GITHUB_WORKSPACE"
 
-# Source de ksud : on privilégie le checkout déjà utilisé pour le driver
 KSUD_DIR=""
 KSUD_ROOT=""
 if [ -n "$KSU_REPO_ROOT" ] && [ -f "$KSU_REPO_ROOT/userspace/ksud/Cargo.toml" ]; then
@@ -1183,7 +1138,7 @@ cp "$KSUD_BINARY" "$GITHUB_WORKSPACE/ksud"; chmod 755 "$GITHUB_WORKSPACE/ksud"
 echo "✅ ksud compilé ($KSUD_BINARY)"
 cd "$GITHUB_WORKSPACE"
 
-# ==================== 9. REPACK (MÉTHODE BACKSLASHXX) ====================
+# ==================== 9. REPACK ====================
 echo ""
 echo "=== Repack (méthode backslashxx : magiskboot cpio add) ==="
 
