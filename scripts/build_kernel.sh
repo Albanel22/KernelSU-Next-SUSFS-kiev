@@ -18,7 +18,7 @@ set -euo pipefail
 # ---- Driver KernelSU-Next (comme v2.9) ----
 KSU_REF="${KSU_REF:-legacy}"
 KSUD_FALLBACK_REF="${KSUD_FALLBACK_REF:-v3.4.2}"
-KSU_COMMIT="${KSU_COMMIT:-465490a}"           # vide = ne pas épingler
+KSU_COMMIT="${KSU_COMMIT:-e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a}"           # vide = ne pas épingler
 KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-5}"   # vide = ne pas vérifier l'UAPI
 # Dépôt alternatif pour le DRIVER (fork avec colle SuSFS). Vide = dépôt officiel + setup.sh.
 # Exemple : KSU_REPO_URL=https://github.com/sidex15/KernelSU-Next.git KSU_REF=<branche> KSU_COMMIT= KSU_EXPECTED_UAPI=
