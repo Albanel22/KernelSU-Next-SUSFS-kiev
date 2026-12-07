@@ -22,9 +22,11 @@ set -euo pipefail
 
 # ---- Driver KernelSU-Next (comme v2.9) ----
 KSU_REF="${KSU_REF:-legacy}"
-# Ordre d'essai pour la source de ksud (userspace). "next" en premier : hypothèse que
-# driver et userspace partagent le même ksud quelle que soit la cible (GKI/non-GKI).
-KSUD_FALLBACK_REFS="${KSUD_FALLBACK_REFS:-next main dev legacy-susfs dev-susfs v3.4.2}"
+# Ordre d'essai pour la source de ksud (userspace). Les branches du dépôt changent de nom
+# sans préavis (next/main ont disparu début décembre) : "dev" est la seule confirmée par
+# sonde comme existante et à jour en plus de "legacy". v3.4.2 n'est PAS dans la liste par
+# défaut : son UAPI est 5 (daté du 14 oct.), le réintroduire reproduirait le bug d'origine.
+KSUD_FALLBACK_REFS="${KSUD_FALLBACK_REFS:-dev}"
 KSU_COMMIT="${KSU_COMMIT:-e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a}"           # vide = ne pas épingler
 KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-6}"   # vide = ne pas vérifier l'UAPI
 # Dépôt alternatif pour le DRIVER (fork avec colle SuSFS). Vide = dépôt officiel + setup.sh.
@@ -359,7 +361,13 @@ if [ -n "$KSU_REPO_URL" ]; then
     grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
     grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 else
-    curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s "$KSU_REF"
+    # setup.sh est récupéré depuis KSU_REF lui-même (la branche qu'on intègre réellement),
+    # pas depuis "next" : cette dernière a disparu du dépôt début décembre sans préavis.
+    if ! curl -LSsf "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/$KSU_REF/kernel/setup.sh" -o /tmp/ksun_setup.sh; then
+        echo "⚠️  setup.sh absent de la branche '$KSU_REF', tentative sur 'dev'" | tee -a "$AUDIT"
+        curl -LSsf "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/dev/kernel/setup.sh" -o /tmp/ksun_setup.sh || { echo "❌ setup.sh introuvable sur $KSU_REF ni sur dev"; exit 1; }
+    fi
+    bash /tmp/ksun_setup.sh "$KSU_REF"
 fi
 
 if [ ! -d "drivers/kernelsu" ] && [ ! -d "KernelSU/kernel" ]; then
