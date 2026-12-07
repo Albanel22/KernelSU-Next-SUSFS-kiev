@@ -9,29 +9,25 @@ set -euo pipefail
 #      + méthode du build SukiSU/SuSFS validé : sources épinglées, patch SuSFS local
 #        contrôlé (patches/), rattrapage des blocs rejetés, make -k, audits dans output/.
 #
-# Ce que ce run fait : applique la partie NOYAU de SuSFS 2.3.0 (patch de Jack), ajoute une
-# colle minimale côté driver, et liste tout ce qui manque. Le driver KernelSU-Next legacy
-# épinglé ne contient PAS la colle SuSFS 2.3.0 de SukiSU : des erreurs sont attendues.
-# Le script de hooks "inline" de Jack n'est PAS utilisé (hooks manuels v2.9 conservés).
-#
-# MODIF (passage UAPI 6) : userspace/ksud n'existe plus sur la branche "legacy" du driver
-# depuis le bump UAPI 5->6. Section 8 réécrite : essaie plusieurs branches/tags du MÊME
-# dépôt officiel dans l'ordre KSUD_FALLBACK_REFS, retient la première qui fournit à la
-# fois userspace/ksud ET un protocole UAPI compatible avec le driver compilé.
+# MODIF (gate UAPI) : Section 8 réécrite — sélection ksud avec GATE BLOQUANT + pin.
+#   Plus jamais « UAPI inconnue => compatible ». Extraction accepte #define ET static const.
+#   Clone blobless historique complet (version_code/describe corrects). Pin par défaut :
+#   b810f4c6e78 (dev 2026-12-06, UAPI 6 vérifiée). Colle : vrai __ksu_is_allow_uid_for_current.
+#   PRIORITY_UID_FILTER ajouté au Kconfig injecté + .config.
 # =============================================================================
 
 # ---- Driver KernelSU-Next (comme v2.9) ----
 KSU_REF="${KSU_REF:-legacy}"
-# Ordre d'essai pour la source de ksud (userspace). Les branches du dépôt changent de nom
-# sans préavis (next/main ont disparu début décembre) : "dev" est la seule confirmée par
-# sonde comme existante et à jour en plus de "legacy". v3.4.2 n'est PAS dans la liste par
-# défaut : son UAPI est 5 (daté du 14 oct.), le réintroduire reproduirait le bug d'origine.
 KSUD_FALLBACK_REFS="${KSUD_FALLBACK_REFS:-dev}"
-KSU_COMMIT="${KSU_COMMIT:-e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a}"           # vide = ne pas épingler
-KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-6}"   # vide = ne pas vérifier l'UAPI
-# Dépôt alternatif pour le DRIVER (fork avec colle SuSFS). Vide = dépôt officiel + setup.sh.
-# Exemple : KSU_REPO_URL=https://github.com/sidex15/KernelSU-Next.git KSU_REF=<branche> KSU_COMMIT= KSU_EXPECTED_UAPI=
+KSU_COMMIT="${KSU_COMMIT:-e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a}"
+KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-6}"
 KSU_REPO_URL="${KSU_REPO_URL:-}"
+
+# ---- Gate UAPI ksud (NOUVEAU) ----
+KSUD_PIN_SHA="${KSUD_PIN_SHA:-}"                                   # vide = fichier pin puis défaut
+KSUD_PIN_FILE="${KSUD_PIN_FILE:-${GITHUB_WORKSPACE:-$(pwd)}/config/ksud-pin.txt}"
+KSUD_PIN_DEFAULT="b810f4c6e78bbde8fba7a5f5d2d9c609634092ab"          # dev 2026-12-06, UAPI 6 vérifiée
+KSUD_TOLERATED="${KSUD_TOLERATED:-KSU_IOCTL_CHECK_FASTBOOTD}"       # ksud-only toléré (ENOTTY géré)
 
 # ---- Source du noyau (même commit que les builds validés) ----
 KERNEL_PIN="${KERNEL_PIN:-9426323c2acd0865fd565a6dd8a9f39f831cbec3}"
@@ -40,15 +36,11 @@ KERNEL_PIN="${KERNEL_PIN:-9426323c2acd0865fd565a6dd8a9f39f831cbec3}"
 SUSFS_SUS_MOUNT="${SUSFS_SUS_MOUNT:-1}"
 SUSFS_OPEN_REDIRECT="${SUSFS_OPEN_REDIRECT:-1}"
 SUSFS_PRIORITY_UID_FILTER="${SUSFS_PRIORITY_UID_FILTER:-1}"
-SUSFS_GLUE="${SUSFS_GLUE:-1}"                 # colle côté driver (fs/susfs_glue.c)
-SUSFS_DISPATCH="${SUSFS_DISPATCH:-1}"         # câble les commandes ksu_susfs dans ksu_handle_sys_reboot du driver
-SUSFS_MARK="${SUSFS_MARK:-1}"                 # marque les apps « démontées » dans ksu_handle_setresuid du driver
+SUSFS_GLUE="${SUSFS_GLUE:-1}"
+SUSFS_DISPATCH="${SUSFS_DISPATCH:-1}"
+SUSFS_MARK="${SUSFS_MARK:-1}"
 
 # ---- Mode du driver ----
-#   official (défaut) : driver officiel épinglé (UAPI 5) + colle de ce script (aiguillage reboot + marquage)
-#   fork              : fork de sidex15 (tag v3.4.0-legacy-susfs-v2) qui apporte sa propre colle SuSFS :
-#                       on désactive l'aiguillage et le marquage de ce script pour éviter un double câblage.
-#                       Lancer avec KSUN_MODE=fork (variable d'environnement du workflow) ou changer la valeur ci-dessous.
 KSUN_MODE="${KSUN_MODE:-official}"
 if [ "$KSUN_MODE" = "fork" ]; then
     KSU_REPO_URL="${KSU_REPO_URL:-https://github.com/sidex15/KernelSU-Next.git}"
@@ -58,6 +50,63 @@ if [ "$KSUN_MODE" = "fork" ]; then
     SUSFS_DISPATCH=0
     SUSFS_MARK=0
 fi
+
+# ---- Helpers gate UAPI (NOUVEAU) : extraction robuste + surface protocole ----
+extract_uapi_version() {
+    [ -f "$1" ] || return 0
+    sed -nE \
+      -e 's/^[[:space:]]*#[[:space:]]*define[[:space:]]+KERNEL_SU_UAPI_VERSION[[:space:]]+([0-9]+).*/\1/p' \
+      -e 's/^[[:space:]]*static[[:space:]]+const[[:space:]]+(__u32|u32)[[:space:]]+KERNEL_SU_UAPI_VERSION[[:space:]]*=[[:space:]]*([0-9]+).*/\2/p' \
+      "$1" | head -n1
+}
+norm_surface() {
+    sed -E \
+      -e 's@/\*.*\*/[[:space:]]*$@@' \
+      -e 's/;[[:space:]]*$//' \
+      -e 's/^[[:space:]]*static[[:space:]]+const[[:space:]]+(__u32|__u8)[[:space:]]+([A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*/#define \2 /' \
+      -e 's/[[:space:]]+/ /g' -e 's/ $//' \
+      "$1" \
+    | { grep -E '^#define (KSU_IOCTL_|KSU_INSTALL_MAGIC|KSU_GET_INFO_FLAG_|KSU_FEATURE_FLAG_|KSU_MARK_|KSU_UMOUNT_|EVENT_|CHANGE_|GET_SULOG_)' || true; } \
+    | sort
+}
+profile_ver() {
+    [ -f "$1" ] || return 0
+    sed -nE 's/^#define[[:space:]]+KSU_APP_PROFILE_VER[[:space:]]+([0-9]+).*/\1/p' "$1" | head -n1
+}
+# Gate d'un candidat ksud : version + surface + app_profile. 0 = compatible. (fail-closed)
+ksud_gate() {
+    local label="$1" root="$2" hdr ver pv drv_pv extra bad name line
+    hdr=$(find "$root" -path "*/uapi/supercall.h" -type f 2>/dev/null | head -1 || true)
+    if [ -z "$hdr" ]; then echo "  [$label] ❌ uapi/supercall.h introuvable" | tee -a "$AUDIT"; return 1; fi
+    ver=$(extract_uapi_version "$hdr")
+    if [ -z "$ver" ] || [ "$ver" != "$DRIVER_UAPI" ]; then
+        echo "  [$label] ❌ UAPI ksud='${ver:-illisible}' ≠ driver=$DRIVER_UAPI" | tee -a "$AUDIT"; return 1
+    fi
+    norm_surface "$UAPI_FILE" > /tmp/.drv.norm
+    norm_surface "$hdr"       > /tmp/.ksud.norm
+    extra=$(comm -13 /tmp/.drv.norm /tmp/.ksud.norm || true)
+    bad=""
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        name=$(echo "$line" | awk '{print $2}')
+        case " $KSUD_TOLERATED " in
+            *" $name "*) echo "  [$label] ⚠️ delta toléré (ksud-only) : $line" | tee -a "$AUDIT" ;;
+            *) bad="${bad}    $line"$'\n' ;;
+        esac
+    done <<< "$extra"
+    if [ -n "$bad" ]; then
+        echo "  [$label] ❌ macros ksud-only NON tolérées (protocole divergent) :" | tee -a "$AUDIT"
+        printf '%s' "$bad" | tee -a "$AUDIT"
+        return 1
+    fi
+    drv_pv=$(profile_ver "$(dirname "$UAPI_FILE")/app_profile.h")
+    pv=$(profile_ver "$(dirname "$hdr")/app_profile.h")
+    if [ -n "$drv_pv" ] && [ -n "$pv" ] && [ "$drv_pv" != "$pv" ]; then
+        echo "  [$label] ❌ app_profile v$pv ≠ driver v$drv_pv" | tee -a "$AUDIT"; return 1
+    fi
+    echo "  [$label] ✅ UAPI $ver = driver ; surface protocole OK ; app_profile v${pv:-?}" | tee -a "$AUDIT"
+    return 0
+}
 
 VER="ksun-susfs-probe2-${KSUN_MODE}"
 
@@ -117,12 +166,9 @@ git log --oneline -1 | tee -a "$AUDIT"
 echo "SHA complet de la source : $(git rev-parse HEAD)" | tee -a "$AUDIT"
 
 # ==================== 2. SuSFS 2.3.0 : PARTIE NOYAU (patch de Jack, copie épinglée) ====================
-# Appliqué AVANT KernelSU-Next, sur un arbre vierge, comme dans le build SukiSU validé.
 echo "=== Patch SUSFS 4.19 ==="
 BASE_JACK="https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/mainline/Patches"
 SUSFS_PATCH="/tmp/susfs_patch_to_4.19.patch"
-# Un exemplaire placé dans le dépôt (patches/) est prioritaire : il fige la version du patch,
-# alors que la branche "mainline" de Jack change sans prévenir.
 if [ -f "$GITHUB_WORKSPACE/patches/susfs_patch_to_4.19.patch" ]; then
     cp "$GITHUB_WORKSPACE/patches/susfs_patch_to_4.19.patch" "$SUSFS_PATCH"
     echo "Patch SuSFS : copie locale du dépôt (patches/)" | tee -a "$AUDIT"
@@ -138,7 +184,6 @@ else
     echo "fs/susfs.c AVANT patch : absent (fourni par le patch)" | tee -a "$AUDIT"
 fi
 
-# Contrôle d'intégrité du patch : chaque bloc (@@) doit contenir autant de lignes que son en-tête l'annonce
 python3 - "$SUSFS_PATCH" <<'PYEOF' 2>&1 | tee -a "$AUDIT"
 import re, sys
 t = open(sys.argv[1], encoding='utf-8', errors='replace').read()
@@ -232,14 +277,11 @@ echo "reste après retry : $(find . -name '*.rej' | wc -l) fichier(s) .rej"
 find . -name "*.rej" -delete 2>/dev/null || true
 find . -name "*.orig" -delete 2>/dev/null || true
 
-# Injection manuelle namespace.c (chaque morceau n'est ajouté que s'il manque)
 python3 - <<'PYEOF'
 import re
 path = 'fs/namespace.c'
 with open(path) as f: c = f.read()
 done = []
-
-# (1) includes et déclarations externes (bloc #1 du patch)
 if 'susfs_is_current_ksu_domain' not in c:
     anchor1 = '#include "internal.h"\n'
     bloc1 = ('\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif\n'
@@ -249,9 +291,6 @@ if 'susfs_is_current_ksu_domain' not in c:
              '#define CL_COPY_MNT_NS BIT(25)\n#endif\n')
     c = c.replace(anchor1, anchor1 + bloc1, 1)
     done.append('includes/externs')
-
-# (2) hook dans vfs_kern_mount (bloc #6 du patch). Le contexte du patch attend
-#     "return ERR_PTR(-ENODEV)" ; selon le noyau c'est -EINVAL ou -ENODEV.
 if 'susfs_alloc_non_unshare_ksu_vfsmnt(name' not in c:
     pattern = r'(vfs_kern_mount\([^)]*\)\s*\{.*?if \(!type\)\s*\n\s*return ERR_PTR\(-E\w+\);\s*\n)'
     match = re.search(pattern, c, re.DOTALL)
@@ -272,7 +311,6 @@ if 'susfs_alloc_non_unshare_ksu_vfsmnt(name' not in c:
             c = c[:match.end()] + c[match.end() + len(bloc2):]
     else:
         print("  ⚠️ vfs_kern_mount : motif introuvable, hook non injecté")
-
 with open(path, 'w') as f: f.write(c)
 print("  namespace.c : injecté = " + (", ".join(done) if done else "rien (déjà présent)"))
 PYEOF
@@ -285,8 +323,6 @@ hdr = ''
 if os.path.exists('include/linux/susfs_def.h'):
     with open('include/linux/susfs_def.h') as hf: hdr = hf.read()
 if '#define DEFAULT_KSU_MNT_ID' in hdr:
-    # susfs_def.h définit déjà ces macros : on retire les doublons éventuels de namespace.c
-    # (un bloc du patch, appliqué avec fuzz, les redéfinit avec d'autres valeurs)
     import re
     n_total = 0
     for name in ('DEFAULT_KSU_MNT_ID', 'DEFAULT_KSU_MNT_GROUP_ID'):
@@ -312,9 +348,6 @@ if ! grep -qE '^obj-\$\(CONFIG_KSU_SUSFS\)\s*\+=\s*susfs\.o' fs/Makefile; then
     echo 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' >> fs/Makefile
 fi
 
-
-# Corrections de compatibilité 4.19 (partie noyau uniquement)
-# fdinfo.c
 python3 - <<'PYEOF'
 import re, sys
 path = 'fs/notify/fdinfo.c'
@@ -329,7 +362,6 @@ if match:
     with open(path, 'w') as f: f.write(c)
 PYEOF
 
-# stat.c
 python3 - <<'PYEOF'
 import re, sys
 path = 'fs/stat.c'
@@ -347,7 +379,6 @@ if m3: c = c[:m3[-1].end()] + defs + c[m3[-1].end():]
 with open(path, 'w') as f: f.write(c)
 PYEOF
 
-
 # ==================== 3. INTÉGRATION KernelSU-Next ====================
 echo ""
 echo "=== Intégration KernelSU-Next ($KSU_REF) ==="
@@ -361,8 +392,6 @@ if [ -n "$KSU_REPO_URL" ]; then
     grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
     grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 else
-    # setup.sh est récupéré depuis KSU_REF lui-même (la branche qu'on intègre réellement),
-    # pas depuis "next" : cette dernière a disparu du dépôt début décembre sans préavis.
     if ! curl -LSsf "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/$KSU_REF/kernel/setup.sh" -o /tmp/ksun_setup.sh; then
         echo "⚠️  setup.sh absent de la branche '$KSU_REF', tentative sur 'dev'" | tee -a "$AUDIT"
         curl -LSsf "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/dev/kernel/setup.sh" -o /tmp/ksun_setup.sh || { echo "❌ setup.sh introuvable sur $KSU_REF ni sur dev"; exit 1; }
@@ -375,17 +404,17 @@ if [ ! -d "drivers/kernelsu" ] && [ ! -d "KernelSU/kernel" ]; then
 fi
 echo "✅ KernelSU-Next ($KSU_REF) intégré"
 
-# --- Épinglage du driver sur un commit précis + vérification de l'UAPI ---
 if [ -n "$KSU_COMMIT" ] && [ -d "KernelSU-Next/.git" ]; then
     echo "=== Épinglage KernelSU-Next sur $KSU_COMMIT ==="
     git -C KernelSU-Next fetch --unshallow 2>/dev/null || git -C KernelSU-Next fetch --all 2>/dev/null || true
     git -C KernelSU-Next checkout "$KSU_COMMIT"
     git -C KernelSU-Next log --oneline -1
 fi
-UAPI_FILE=$(find KernelSU-Next -path "*/uapi/supercall.h" -type f 2>/dev/null | head -1 || true)
+# [CORRIGÉ] extraction UAPI : #define (legacy) ET static const (dev) ; cherche les 2 dépôts
+UAPI_FILE=$(find KernelSU-Next KernelSU -path "*/uapi/supercall.h" -type f 2>/dev/null | head -1 || true)
 DRIVER_UAPI=""
 if [ -n "$UAPI_FILE" ]; then
-    DRIVER_UAPI=$(grep -E "^#define KERNEL_SU_UAPI_VERSION" "$UAPI_FILE" | awk '{print $3}' || true)
+    DRIVER_UAPI=$(extract_uapi_version "$UAPI_FILE")
     echo "UAPI du driver : ${DRIVER_UAPI:-?}  (attendue : ${KSU_EXPECTED_UAPI:-non vérifiée})  [$UAPI_FILE]"
     if [ -n "$KSU_EXPECTED_UAPI" ] && [ -n "$DRIVER_UAPI" ] && [ "$DRIVER_UAPI" != "$KSU_EXPECTED_UAPI" ]; then
         echo "❌ UAPI du driver ($DRIVER_UAPI) différente de celle attendue ($KSU_EXPECTED_UAPI) : abandon avant compilation"
@@ -395,7 +424,6 @@ else
     echo "⚠️  uapi/supercall.h introuvable, UAPI non vérifiée"
 fi
 
-# --- Traçabilité : ce qui a RÉELLEMENT été compilé ---
 echo ""
 echo "=== Version KernelSU-Next intégrée ==="
 for d in KernelSU-Next KernelSU; do
@@ -416,14 +444,13 @@ else
 fi
 echo "KSU_DIR : $KSU_DIR"
 
-# Dossier racine du dépôt KernelSU-Next cloné (pour ksud plus tard)
 KSU_REPO_ROOT=""
 for d in "$GITHUB_WORKSPACE/kernel_sources/KernelSU-Next" "$GITHUB_WORKSPACE/kernel_sources/KernelSU"; do
     if [ -d "$d" ]; then KSU_REPO_ROOT="$d"; break; fi
 done
 echo "KSU_REPO_ROOT : ${KSU_REPO_ROOT:-introuvable}"
 
-# ==================== 3a. AUDIT DU DRIVER : que contient-il côté SuSFS ? ====================
+# ==================== 3a. AUDIT DU DRIVER ====================
 {
     echo ""
     echo "=== DRIVER : fichiers principaux ==="
@@ -462,35 +489,33 @@ echo "KSU_REPO_ROOT : ${KSU_REPO_ROOT:-introuvable}"
     true
 } 2>&1 | tee -a "$AUDIT"
 
-# ==================== 3a'. SONDE : gestion de selinuxfs côté driver ====================
+# ==================== 3a'. SONDE selinuxfs ====================
 {
     echo ""
     echo "=== SONDE : fichiers touchant selinuxfs / contextes KSU ==="
     grep -rln "selinuxfs\|security_secctx_to_secid\|avc_has_perm\|selinux_state" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | sort
-
     echo ""
     echo "=== SONDE : où le driver écrit/lit sur selinuxfs (open/write/ioctl) ==="
     grep -rn "\"/sys/fs/selinux\|selinux_fs\|sel_write\|sel_read" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60
-
     echo ""
     echo "=== SONDE : chaînes littérales 'ksu' / 'ksu_file' côté contextes SELinux ==="
     grep -rn '"ksu"\|"ksu_file"\|u:r:ksu\|u:object_r:ksu_file' "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -40
-
     echo ""
     echo "=== SONDE : fonctions candidates à l'origine du same-FD early-return ==="
     grep -rn "setup_selinux\|is_ksu_domain\|ksu_sid\|secctx\|security_secid_to_secctx" "$KSU_DIR/" --include="*.c" --include="*.h" 2>/dev/null | head -60
     true
 } 2>&1 | tee -a "$AUDIT"
 
-# ==================== 3b. KCONFIG SuSFS INJECTÉ SI LE DRIVER N'EN A PAS ====================
+# ==================== 3b. KCONFIG SuSFS INJECTÉ ====================
 if ! grep -rqE "^config KSU_SUSFS$" "$KSU_DIR/" --include="Kconfig*" 2>/dev/null; then
     echo "⚠️ Le driver n'a pas de symbole KSU_SUSFS : Kconfig injecté (fs/Kconfig.susfs_inject)" | tee -a "$AUDIT"
     {
         echo 'menu "KernelSU - SUSFS (injecté par le script)"'
         echo 'config KSU_SUSFS'
         printf '\tbool "KernelSU addon - SUSFS"\n\tdepends on KSU\n\tdefault n\n\n'
+        # [CORRIGÉ] PRIORITY_UID_FILTER ajouté au Kconfig injecté
         for o in SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME ENABLE_LOG HIDE_KSU_SUSFS_SYMBOLS \
-                 SPOOF_CMDLINE_OR_BOOTCONFIG OPEN_REDIRECT SUS_MAP; do
+                 SPOOF_CMDLINE_OR_BOOTCONFIG OPEN_REDIRECT SUS_MAP PRIORITY_UID_FILTER; do
             printf 'config KSU_SUSFS_%s\n\tbool "susfs %s"\n\tdepends on KSU_SUSFS\n\tdefault n\n\n' "$o" "$o"
         done
         echo 'endmenu'
@@ -498,14 +523,16 @@ if ! grep -rqE "^config KSU_SUSFS$" "$KSU_DIR/" --include="Kconfig*" 2>/dev/null
     grep -q "Kconfig.susfs_inject" fs/Kconfig || printf '\nsource "fs/Kconfig.susfs_inject"\n' >> fs/Kconfig
 fi
 
-# ==================== 3c. COLLE MINIMALE SuSFS <-> driver (fs/susfs_glue.c) ====================
-# Définitions FAIBLES : si le driver fournit déjà un symbole, c'est le sien qui gagne.
+# ==================== 3c. COLLE MINIMALE SuSFS <-> driver ====================
 if [ "$SUSFS_GLUE" = "1" ]; then
     cat > fs/susfs_glue.c <<'GLUEEOF'
 /* Colle SuSFS 2.3.0 <-> KernelSU-Next legacy.
  *  1) symboles manquants : définitions FAIBLES (le driver gagne s'il fournit les siens)
  *  2) aiguillage des commandes de l'outil ksu_susfs (reboot + SUSFS_MAGIC)
  *  3) marquage des processus d'applications comme « démontés »
+ *
+ * NOTE : susfs_is_current_ksu_domain apparaît en W dans System.map : c'est VOLONTAIRE.
+ *        Ce stub faible délègue au is_ksu_domain() fort du driver (résolu au link).
  */
 #include <linux/types.h>
 #include <linux/cred.h>
@@ -516,6 +543,9 @@ if [ "$SUSFS_GLUE" = "1" ]; then
 #include <linux/susfs.h>
 
 extern bool is_ksu_domain(void) __weak;
+/* [CORRIGÉ] ksu_is_allow_uid_for_current est une MACRO côté driver (pas un symbole) :
+ * on appelle le VRAI symbole fort __ksu_is_allow_uid_for_current via extern faible. */
+extern bool __ksu_is_allow_uid_for_current(uid_t uid) __weak;
 
 u32 susfs_ksu_sid __weak;
 u32 susfs_priv_app_sid __weak;
@@ -532,7 +562,6 @@ bool __weak susfs_is_current_ksu_domain(void)
 	return false;
 }
 
-/* Valeurs de repli si le driver n'a pas ces fonctions (sinon les siennes sont utilisées) */
 bool __weak ksu_is_allow_uid_for_current(uid_t uid)
 {
 	return false;
@@ -548,7 +577,6 @@ int __weak ksu_get_manager_appid(void)
 	return -1;
 }
 
-/* Marque l'application qui vient d'être créée par zygote comme « démontée ». */
 void susfs_glue_mark_umounted(uid_t old_uid, uid_t new_uid)
 {
 	uid_t appid = new_uid % 100000;
@@ -557,14 +585,15 @@ void susfs_glue_mark_umounted(uid_t old_uid, uid_t new_uid)
 		return;
 	if ((int)appid == ksu_get_manager_appid())
 		return;
-	if (ksu_is_allow_uid_for_current(new_uid))
+	/* [CORRIGÉ] vrai symbole driver (le stub faible ksu_is_allow_uid_for_current
+	 * renvoyait toujours false car le driver expose une macro, pas un symbole). */
+	if (__ksu_is_allow_uid_for_current && __ksu_is_allow_uid_for_current(new_uid))
 		return;
 	if (!ksu_uid_should_umount(new_uid))
 		return;
 	susfs_set_current_proc_umounted();
 }
 
-/* Appelée depuis ksu_handle_sys_reboot() quand magic2 == SUSFS_MAGIC (réservé à root). */
 int susfs_glue_dispatch(unsigned int cmd, void __user **arg)
 {
 	if (current_uid().val != 0)
@@ -654,7 +683,7 @@ GLUEEOF
     echo "✅ colle minimale ajoutée (fs/susfs_glue.c)" | tee -a "$AUDIT"
 fi
 
-# ==================== 3c'. CÂBLAGE DANS LE DRIVER (reboot + setresuid) ====================
+# ==================== 3c'. CÂBLAGE DANS LE DRIVER ====================
 SUSFS_DISPATCH="$SUSFS_DISPATCH" SUSFS_MARK="$SUSFS_MARK" KSU_DIR="$KSU_DIR" python3 - <<'PYEOF' 2>&1 | tee -a "$AUDIT"
 import os, re
 
@@ -664,7 +693,6 @@ def find(name):
             return os.path.join(root, name)
     return None
 
-# a) aiguillage des commandes SuSFS dans ksu_handle_sys_reboot
 if os.environ.get('SUSFS_DISPATCH', '1') == '1':
     p = find('supercall.c')
     if p:
@@ -687,7 +715,6 @@ if os.environ.get('SUSFS_DISPATCH', '1') == '1':
     else:
         print("  ⚠️ supercall.c introuvable")
 
-# b) marquage des applications « démontées » dans ksu_handle_setresuid
 if os.environ.get('SUSFS_MARK', '1') == '1':
     p = find('setuid_hook.c')
     if p:
@@ -780,7 +807,6 @@ echo "=== Static exports SELinux ==="
 # ==================== 3h. FIX O_CLOEXEC ====================
 echo ""
 echo "=== Fix O_CLOEXEC dans TOUS les fichiers (détection Manager) ==="
-
 FILES_GET_UNUSED=$(grep -rl "get_unused_fd_flags(O_CLOEXEC)" "$KSU_DIR/" 2>/dev/null || true)
 if [ -n "$FILES_GET_UNUSED" ]; then
     for f in $FILES_GET_UNUSED; do
@@ -788,7 +814,6 @@ if [ -n "$FILES_GET_UNUSED" ]; then
         echo "  ✅ get_unused_fd_flags fixé dans $f"
     done
 fi
-
 FILES_ANON_INODE=$(grep -rl "anon_inode_getfile" "$KSU_DIR/" 2>/dev/null || true)
 if [ -n "$FILES_ANON_INODE" ]; then
     for f in $FILES_ANON_INODE; do
@@ -802,11 +827,9 @@ fi
 # ==================== 4. PATCHS MANUELS KERNELSU-NEXT (hooks v2.9, inchangés) ====================
 echo ""
 echo "=== Application des Patchs Manuels KernelSU-Next ==="
-
 python3 << 'PYEOF'
 import re
 
-# 1. fs/exec.c
 with open('fs/exec.c', 'r') as f: content = f.read()
 if 'ksu_handle_execveat' not in content:
     extern = "#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif\n\n"
@@ -818,7 +841,6 @@ if 'ksu_handle_execveat' not in content:
 else:
     print("✅ fs/exec.c déjà patché")
 
-# 2. fs/open.c (Ciblage de do_faccessat)
 with open('fs/open.c', 'r') as f: content = f.read()
 if 'ksu_handle_faccessat' not in content:
     extern = "#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\n\n"
@@ -830,7 +852,6 @@ if 'ksu_handle_faccessat' not in content:
 else:
     print("✅ fs/open.c déjà patché")
 
-# 3. fs/read_write.c (Ciblage chirurgical + cast)
 with open('fs/read_write.c', 'r') as f: content = f.read()
 if 'ksu_handle_sys_read' not in content:
     extern = "#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr);\n#endif\n\n"
@@ -840,7 +861,6 @@ if 'ksu_handle_sys_read' not in content:
         start_pos = content.find('SYSCALL_DEFINE3(read,')
         ret_pos = content.find('ssize_t ret = -EBADF;', start_pos)
         if ret_pos != -1:
-            # Le cast (char __user **) est crucial pour le noyau 4.19
             call = "\n\n#ifdef CONFIG_KSU\n\tif (unlikely(ksu_vfs_read_hook))\n\t\tksu_handle_sys_read(fd, (char __user **)&buf, &count);\n#endif"
             insert_pos = ret_pos + len('ssize_t ret = -EBADF;')
             content = content[:insert_pos] + call + content[insert_pos:]
@@ -853,7 +873,6 @@ if 'ksu_handle_sys_read' not in content:
 else:
     print("✅ fs/read_write.c déjà patché")
 
-# 4. fs/stat.c
 with open('fs/stat.c', 'r') as f: content = f.read()
 if 'ksu_handle_stat' not in content:
     extern = "#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif\n\n"
@@ -865,7 +884,6 @@ if 'ksu_handle_stat' not in content:
 else:
     print("✅ fs/stat.c déjà patché")
 
-# 5. kernel/reboot.c
 with open('kernel/reboot.c', 'r') as f: content = f.read()
 if 'ksu_handle_sys_reboot' not in content:
     extern = "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
@@ -877,7 +895,6 @@ if 'ksu_handle_sys_reboot' not in content:
 else:
     print("✅ kernel/reboot.c déjà patché")
 
-# 6. fs/namespace.c (Backport de path_umount depuis Linux 5.9)
 with open('fs/namespace.c', 'r') as f: content = f.read()
 if 'int path_umount(struct path *path, int flags)' not in content:
     backport = '''
@@ -923,7 +940,6 @@ int path_umount(struct path *path, int flags)
     print("✅ fs/namespace.c patché (backport path_umount)")
 else:
     print("✅ fs/namespace.c déjà patché")
-
 PYEOF
 
 # ==================== 5. CONFIGURATION ====================
@@ -933,7 +949,6 @@ export ARCH=arm64; export SUBARCH=arm64
 export CROSS_COMPILE=aarch64-linux-gnu-
 export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
-# --- Compatibilité clang : le noyau peut passer des -Wno-... inconnus d'un clang ancien
 CLANG_MAJOR=$(clang --version | sed -n 's/.*clang version \([0-9]*\).*/\1/p' | head -1)
 echo "clang : $(command -v clang) -> $(readlink -f "$(command -v clang)")" | tee -a "$AUDIT"
 clang --version | head -2 | tee -a "$AUDIT"
@@ -956,7 +971,6 @@ WRAPEOF
     echo "⚠️ clang < 16 : wrapper actif (flags inconnus ignorés)" | tee -a "$AUDIT"
 fi
 
-
 mkdir -p out
 make O=out LLVM=1 $CC_ARGS CROSS_COMPILE=$CROSS_COMPILE CROSS_COMPILE_ARM32=$CROSS_COMPILE_ARM32 vendor/lito-perf_defconfig
 
@@ -976,6 +990,8 @@ make O=out LLVM=1 $CC_ARGS CROSS_COMPILE=$CROSS_COMPILE CROSS_COMPILE_ARM32=$CRO
   echo "CONFIG_KSU_SUSFS_ENABLE_LOG=y"
   if [ "$SUSFS_SUS_MOUNT" = "1" ]; then echo "CONFIG_KSU_SUSFS_SUS_MOUNT=y"; else echo "# CONFIG_KSU_SUSFS_SUS_MOUNT is not set"; fi
   if [ "$SUSFS_OPEN_REDIRECT" = "1" ]; then echo "CONFIG_KSU_SUSFS_OPEN_REDIRECT=y"; else echo "# CONFIG_KSU_SUSFS_OPEN_REDIRECT is not set"; fi
+  # [CORRIGÉ] PRIORITY_UID_FILTER dans .config (en plus du -D KCFLAGS de secours)
+  if [ "$SUSFS_PRIORITY_UID_FILTER" = "1" ]; then echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y"; else echo "# CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER is not set"; fi
   echo "CONFIG_KPROBES=y"
   echo "CONFIG_HAVE_KPROBES=y"
   echo "CONFIG_KRETPROBES=y"
@@ -993,7 +1009,7 @@ make O=out LLVM=1 $CC_ARGS CROSS_COMPILE=$CROSS_COMPILE CROSS_COMPILE_ARM32=$CRO
 echo "=== État final .config ==="
 {
     grep -E "KSU|SECCOMP" out/.config | head -40 || true
-    for o in KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SUS_MAP KSU_SUSFS_SUS_MOUNT KSU_SUSFS_OPEN_REDIRECT; do
+    for o in KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SUS_MAP KSU_SUSFS_SUS_MOUNT KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_PRIORITY_UID_FILTER; do
         if grep -q "^CONFIG_${o}=y" out/.config; then echo "  ✅ CONFIG_${o} actif"; else echo "  ℹ️ CONFIG_${o} inactif ou inexistant"; fi
     done
     true
@@ -1009,8 +1025,7 @@ if ! grep -q "^CONFIG_KSU_SUSFS=y" out/.config; then
 fi
 
 # -----------------------------------------------------------------------------
-# 4c. Contrôle de fs/susfs.c (directives non fermées, fonctions "priority uid filter")
-#     SUSFS_AUTOREPAIR=0 pour ne rien réparer automatiquement.
+# 4c. Contrôle de fs/susfs.c
 # -----------------------------------------------------------------------------
 {
     echo ""
@@ -1034,8 +1049,6 @@ prio_on = os.environ.get('SUSFS_PRIORITY_UID_FILTER', '1') == '1'
 p = 'fs/susfs.c'
 c = open(p).read()
 lines = c.split('\n')
-
-# a) équilibre des directives du préprocesseur
 stack, extra = [], 0
 for i, line in enumerate(lines, 1):
     m = re.match(r'\s*#\s*(ifdef|ifndef|if|endif)\b', line)
@@ -1050,15 +1063,12 @@ if stack and repair:
     marker = '/* susfs avc log spoofing */'
     opener = lines[stack[-1] - 1] if len(stack) == 1 else ''
     if len(stack) == 1 and 'PRIORITY_UID_FILTER' in opener and marker in c:
-        # le bloc « priority uid filter » doit se terminer juste avant la suite du fichier
         c = c.replace(marker, '#endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER\n\n' + marker, 1)
         print("  🔧 #endif inséré avant « susfs avc log spoofing » (fin du bloc priority uid filter)")
     else:
         c = c.rstrip('\n') + '\n' + '#endif /* SUSFS_AUTOREPAIR */\n' * len(stack)
         print(f"  🔧 {len(stack)} #endif ajouté(s) en fin de fichier (position non vérifiée)")
     open(p, 'w').write(c)
-
-# b) fonction « priority uid filter » : activée, ou remplacée par des stubs
 if prio_on:
     open(os.path.join(os.environ.get('GITHUB_WORKSPACE', '.'), '.susfs_prio_define'), 'w').write('1')
     print("  ✅ priority uid filter ACTIVÉ (-DCONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=1)")
@@ -1078,14 +1088,13 @@ if [ -f "$GITHUB_WORKSPACE/.susfs_prio_define" ]; then
 fi
 echo "PRIO_FLAG='$PRIO_FLAG'" | tee -a "$AUDIT"
 
-
 # ==================== 6. PATCHS MOTOROLA ====================
 echo "=== Patch signatures + tactile ==="
 sed -i 's/if (!check_version(/if (0 \&\& !check_version(/g' kernel/module.c
 printf "\n/* --- Début Patch Tactile --- */\n#include <linux/notifier.h>\n#include <linux/module.h>\nstatic BLOCKING_NOTIFIER_HEAD(motorola_panel_notifier_list);\nint panel_register_notifier(struct notifier_block *nb) {\n    return blocking_notifier_chain_register(&motorola_panel_notifier_list, nb);\n}\nEXPORT_SYMBOL(panel_register_notifier);\nint panel_unregister_notifier(struct notifier_block *nb) {\n    return blocking_notifier_chain_unregister(&motorola_panel_notifier_list, nb);\n}\nEXPORT_SYMBOL(panel_unregister_notifier);\nvoid touch_set_state(int state) { return; }\nEXPORT_SYMBOL(touch_set_state);\n/* --- Fin Patch Tactile --- */\n" >> techpack/display/msm/msm_drv.c
 echo "✅ Patchs Motorola appliqués"
 
-# ==================== 7. COMPILATION KERNEL (make -k : toutes les erreurs d'un coup) ====================
+# ==================== 7. COMPILATION KERNEL ====================
 echo "=== Compilation du kernel ==="
 set +eo pipefail
 make O=out LLVM=1 $CC_ARGS CROSS_COMPILE=$CROSS_COMPILE CROSS_COMPILE_ARM32=$CROSS_COMPILE_ARM32 \
@@ -1120,67 +1129,97 @@ cp out/System.map "$GITHUB_WORKSPACE/output/System.map-${VER}"
     echo "=== AUDIT SYMBOLES dans System.map ==="
     echo "symboles susfs_ : $(grep -ci ' susfs_' out/System.map || true)"
     grep -E " (susfs_init|susfs_is_current_ksu_domain|susfs_add_sus_path|susfs_set_priority_uid_filter|susfs_glue_dispatch|susfs_glue_mark_umounted|ksu_handle_sys_reboot|ksu_handle_execveat)$" out/System.map || echo "⚠️ symboles clés absents"
+    # [CORRIGÉ] confirme que la colle délègue bien aux vrais symboles driver (T attendu)
+    echo "--- symboles driver attendus (T) pour la colle :"
+    grep -E " (is_ksu_domain|__ksu_is_allow_uid_for_current|ksu_uid_should_umount)$" out/System.map || echo "⚠️ symboles driver absents — la colle retomberait sur ses stubs"
     true
 } 2>&1 | tee -a "$AUDIT"
 
-# ==================== 8. COMPILATION KSUD (source choisie parmi KSUD_FALLBACK_REFS) ====================
+# ==================== 8. COMPILATION KSUD (GATE UAPI BLOQUANT + PIN) ====================
 echo ""
-echo "=== Compilation ksud ==="
+echo "=== Compilation ksud (gate UAPI bloquant + pin) ==="
 cd "$GITHUB_WORKSPACE"
 
-# Source de ksud : on privilégie le checkout déjà utilisé pour le driver, SI userspace/ksud
-# y existe. Sinon on essaie, dans l'ordre, chaque réf de KSUD_FALLBACK_REFS sur le dépôt
-# officiel et on retient la première qui fournit userspace/ksud/Cargo.toml.
-KSUD_DIR=""
-KSUD_ROOT=""
-KSUD_SOURCE_REF=""
-
-if [ -n "$KSU_REPO_ROOT" ] && [ -f "$KSU_REPO_ROOT/userspace/ksud/Cargo.toml" ]; then
-    KSUD_DIR="$KSU_REPO_ROOT/userspace/ksud"
-    KSUD_ROOT="$KSU_REPO_ROOT"
-    KSUD_SOURCE_REF="$KSU_REF (même checkout que le driver)"
-    echo "✅ ksud pris dans le MÊME checkout que le driver ($KSU_REF) : $KSUD_DIR" | tee -a "$AUDIT"
-else
-    echo "⚠️  userspace/ksud absent du checkout '$KSU_REF' : essai des réfs de repli" | tee -a "$AUDIT"
-    for ref in $KSUD_FALLBACK_REFS; do
-        echo "  --- essai : $ref ---" | tee -a "$AUDIT"
-        rm -rf "$GITHUB_WORKSPACE/ksud-src" 2>/dev/null || true
-        if ! git clone --depth=1 --branch "$ref" https://github.com/KernelSU-Next/KernelSU-Next.git "$GITHUB_WORKSPACE/ksud-src" >> "$AUDIT" 2>&1; then
-            echo "  ❌ $ref : branche/tag introuvable" | tee -a "$AUDIT"
-            continue
-        fi
-        if [ ! -f "$GITHUB_WORKSPACE/ksud-src/userspace/ksud/Cargo.toml" ]; then
-            echo "  ❌ $ref : userspace/ksud absent aussi" | tee -a "$AUDIT"
-            continue
-        fi
-        REF_UAPI_FILE=$(find "$GITHUB_WORKSPACE/ksud-src" -path "*/uapi/supercall.h" -type f 2>/dev/null | head -1 || true)
-        REF_UAPI=""
-        [ -n "$REF_UAPI_FILE" ] && REF_UAPI=$(grep -E "^#define KERNEL_SU_UAPI_VERSION" "$REF_UAPI_FILE" | awk '{print $3}' || true)
-        echo "  ✅ $ref : userspace/ksud présent, UAPI déclarée = ${REF_UAPI:-inconnue} (driver compilé = ${DRIVER_UAPI:-inconnue})" | tee -a "$AUDIT"
-        if [ -n "$DRIVER_UAPI" ] && [ -n "$REF_UAPI" ] && [ "$REF_UAPI" != "$DRIVER_UAPI" ]; then
-            echo "  ⚠️  $ref : UAPI différente du driver compilé, on continue de chercher un meilleur candidat" | tee -a "$AUDIT"
-            # On le garde en réserve seulement si rien de mieux n'est trouvé ensuite.
-            if [ -z "$KSUD_DIR" ]; then
-                KSUD_DIR="$GITHUB_WORKSPACE/ksud-src/userspace/ksud"
-                KSUD_ROOT="$GITHUB_WORKSPACE/ksud-src"
-                KSUD_SOURCE_REF="$ref (UAPI $REF_UAPI, différente du driver $DRIVER_UAPI — repli de réserve)"
-            fi
-            continue
-        fi
-        KSUD_DIR="$GITHUB_WORKSPACE/ksud-src/userspace/ksud"
-        KSUD_ROOT="$GITHUB_WORKSPACE/ksud-src"
-        KSUD_SOURCE_REF="$ref (UAPI $REF_UAPI, compatible)"
-        echo "  ✅ $ref retenu (UAPI compatible avec le driver)" | tee -a "$AUDIT"
-        break
-    done
-fi
-
-echo "Source ksud retenue : ${KSUD_SOURCE_REF:-AUCUNE}" | tee -a "$AUDIT"
-if [ -z "$KSUD_DIR" ] || [ ! -f "$KSUD_DIR/Cargo.toml" ]; then
-    echo "❌ Aucune source ksud utilisable trouvée parmi : $KSU_REF $KSUD_FALLBACK_REFS" | tee -a "$AUDIT"
+# [CORRIGÉ] fail-closed : sans UAPI driver connue, impossible de valider ksud
+if [ -z "$DRIVER_UAPI" ]; then
+    echo "❌ UAPI driver inconnue : impossible de valider ksud (fail-closed)" | tee -a "$AUDIT"
     exit 1
 fi
 
+# Résolution du pin : env > fichier config/ksud-pin.txt > défaut vérifié
+KSUD_PIN="${KSUD_PIN_SHA:-}"
+if [ -z "$KSUD_PIN" ] && [ -f "$KSUD_PIN_FILE" ]; then
+    KSUD_PIN=$(head -n1 "$KSUD_PIN_FILE" | tr -d '[:space:]')
+fi
+[ -n "$KSUD_PIN" ] || KSUD_PIN="$KSUD_PIN_DEFAULT"
+echo "pin ksud : $KSUD_PIN ; tolérés ksud-only : $KSUD_TOLERATED" | tee -a "$AUDIT"
+
+KSUD_DIR=""; KSUD_ROOT=""; KSUD_SOURCE_REF=""
+
+# 1) même checkout que le driver (alignement parfait si userspace/ksud y est)
+if [ -n "$KSU_REPO_ROOT" ] && [ -f "$KSU_REPO_ROOT/userspace/ksud/Cargo.toml" ]; then
+    if ksud_gate "driver-checkout" "$KSU_REPO_ROOT"; then
+        KSUD_DIR="$KSU_REPO_ROOT/userspace/ksud"
+        KSUD_ROOT="$KSU_REPO_ROOT"
+        KSUD_SOURCE_REF="même checkout que le driver ($KSU_REF)"
+        echo "✅ ksud pris dans le MÊME checkout que le driver" | tee -a "$AUDIT"
+    fi
+fi
+
+# 2) dépôt officiel : pin d'abord, puis refs de repli — tous gatés, premier PASS gagne
+if [ -z "$KSUD_DIR" ]; then
+    KSUD_CLONE="$GITHUB_WORKSPACE/ksud-src"
+    rm -rf "$KSUD_CLONE" 2>/dev/null || true
+    # [CORRIGÉ] clone blobless MAIS historique complet : version_code (rev-list --count)
+    # et git describe corrects. --depth=1 produisait ksud "30001" + describe cassé.
+    if git clone --filter=blob:none --no-checkout https://github.com/KernelSU-Next/KernelSU-Next.git "$KSUD_CLONE" >> "$AUDIT" 2>&1; then
+        for ref in "$KSUD_PIN" $KSUD_FALLBACK_REFS; do
+            echo "  --- essai : $ref ---" | tee -a "$AUDIT"
+            if ! git -C "$KSUD_CLONE" checkout --detach "$ref" >> "$AUDIT" 2>&1; then
+                git -C "$KSUD_CLONE" fetch --quiet origin "$ref" >> "$AUDIT" 2>&1 \
+                    || { echo "  ❌ $ref : introuvable" | tee -a "$AUDIT"; continue; }
+                git -C "$KSUD_CLONE" checkout --detach FETCH_HEAD >> "$AUDIT" 2>&1 \
+                    || { echo "  ❌ $ref : checkout échoué" | tee -a "$AUDIT"; continue; }
+            fi
+            if [ ! -f "$KSUD_CLONE/userspace/ksud/Cargo.toml" ]; then
+                echo "  ❌ $ref : userspace/ksud absent" | tee -a "$AUDIT"
+                continue
+            fi
+            if ksud_gate "official@$ref" "$KSUD_CLONE"; then
+                KSUD_DIR="$KSUD_CLONE/userspace/ksud"
+                KSUD_ROOT="$KSUD_CLONE"
+                KSUD_SOURCE_REF="official@$ref"
+                break
+            fi
+        done
+    else
+        echo "❌ clone du dépôt officiel impossible" | tee -a "$AUDIT"
+    fi
+fi
+
+# [CORRIGÉ] plus de « repli de réserve » : aucune source compatible = arrêt
+if [ -z "$KSUD_DIR" ] || [ ! -f "$KSUD_DIR/Cargo.toml" ]; then
+    echo "❌ AUCUNE source ksud compatible avec le driver (UAPI $DRIVER_UAPI) — arrêt (fail-closed)" | tee -a "$AUDIT"
+    exit 1
+fi
+
+KSUD_SHA=$(git -C "$KSUD_ROOT" rev-parse HEAD)
+{
+    echo "=== GATE UAPI ksud ↔ driver ==="
+    echo "driver : $UAPI_FILE (UAPI $DRIVER_UAPI)"
+    echo "source : $KSUD_SOURCE_REF"
+    echo "commit : $KSUD_SHA"
+    echo "UAPI   : ksud=$DRIVER_UAPI = driver=$DRIVER_UAPI ✅ (vérifiée, pas supposée)"
+} | tee "$GITHUB_WORKSPACE/output/ksud-uapi-gate.txt" | tee -a "$AUDIT"
+cat > "$GITHUB_WORKSPACE/output/ksud-source.env" <<EOF
+export KSUD_SRC_DIR="$KSUD_ROOT"
+export KSUD_SHA="$KSUD_SHA"
+export KSUD_UAPI="$DRIVER_UAPI"
+export DRIVER_UAPI="$DRIVER_UAPI"
+EOF
+echo "Source ksud retenue : $KSUD_SOURCE_REF ($KSUD_SHA)" | tee -a "$AUDIT"
+
+# --- Environnement de build ksud (INCHANGÉ : rustup nightly + NDK r26d) ---
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 source "$HOME/.cargo/env"
 rustup toolchain install nightly; rustup default nightly; rustup target add aarch64-linux-android
@@ -1214,7 +1253,6 @@ cd "$GITHUB_WORKSPACE"
 # ==================== 9. REPACK (MÉTHODE BACKSLASHXX) ====================
 echo ""
 echo "=== Repack (méthode backslashxx : magiskboot cpio add) ==="
-
 rm -f ./boot-stock.img 2>/dev/null || true
 if gdown "https://drive.google.com/uc?id=${BOOT_GDRIVE_ID}" -O boot-stock.img 2>&1; then
     echo "  ✅ boot.img : $(du -h boot-stock.img | cut -f1)"
@@ -1237,15 +1275,12 @@ cd repack
 set +e
 ./magiskboot unpack boot.img
 set -e
-
 cp "$GITHUB_WORKSPACE/kernel_sources/out/arch/arm64/boot/Image" kernel
-
 ./magiskboot cpio ramdisk.cpio \
     "mkdir 0755 data" \
     "mkdir 0755 data/adb" \
     "mkdir 0755 data/adb/ksud" \
     "add 0755 data/adb/ksud/ksud $GITHUB_WORKSPACE/ksud"
-
 cp "$GITHUB_WORKSPACE/ksud" ./local_su_binary
 chmod 755 ./local_su_binary
 ./magiskboot cpio ramdisk.cpio \
@@ -1253,7 +1288,6 @@ chmod 755 ./local_su_binary
     "mkdir 0755 system/bin" \
     "add 06755 system/bin/su ./local_su_binary"
 rm -f ./local_su_binary 2>/dev/null || true
-
 ./magiskboot repack boot.img new-boot.img
 mv new-boot.img ../final_boot.img
 cd ..
@@ -1269,7 +1303,6 @@ if [ -f "kernel" ]; then
     HASH_COMPILED=$(cat /tmp/kernel_compiled_hash.txt)
     [ "$HASH_EXTRACTED" = "$HASH_COMPILED" ] && echo "✅ Noyau IDENTIQUE"
 fi
-
 if [ -f "ramdisk.cpio" ]; then
     if ../repack/magiskboot cpio ramdisk.cpio "exists data/adb/ksud/ksud" 2>/dev/null; then
         echo "  ✅ ksud présent dans /data/adb/ksud/"
