@@ -137,6 +137,16 @@ sudo apt-get install -y bc bison build-essential ccache flex glibc-source libelf
 pip3 install --quiet gdown
 cd "$GITHUB_WORKSPACE"
 
+# === Identité de signature du manager UAPI 6 ===
+MANAGER_KS="$GITHUB_WORKSPACE/manager.keystore"
+keytool -genkeypair -keystore "$MANAGER_KS" -storepass android -keypass android \
+  -alias ksunext -keyalg RSA -keysize 2048 -validity 10000 \
+  -dname "CN=KernelSU Next,O=Custom,C=US"
+keytool -exportcert -alias ksunext -keystore "$MANAGER_KS" -storepass android -file /tmp/manager_cert.der
+KSU_NEXT_MANAGER_HASH=$(sha256sum /tmp/manager_cert.der | cut -d' ' -f1)
+KSU_NEXT_MANAGER_SIZE=$(printf '0x%x' "$(wc -c < /tmp/manager_cert.der)")
+echo "Manager cert : hash=$KSU_NEXT_MANAGER_HASH size=$KSU_NEXT_MANAGER_SIZE" | tee -a "$AUDIT"
+
 # ==================== 0. SONDE : où trouver une colle SuSFS côté driver ? ====================
 {
     echo ""
@@ -1105,6 +1115,8 @@ echo "✅ Patchs Motorola appliqués"
 echo "=== Compilation du kernel ==="
 set +eo pipefail
 make O=out LLVM=1 $CC_ARGS CROSS_COMPILE=$CROSS_COMPILE CROSS_COMPILE_ARM32=$CROSS_COMPILE_ARM32 \
+  KSU_NEXT_MANAGER_HASH="$KSU_NEXT_MANAGER_HASH" \
+  KSU_NEXT_MANAGER_SIZE="$KSU_NEXT_MANAGER_SIZE" \
   KCFLAGS="-Wno-unused-variable -Wno-declaration-after-statement $PRIO_FLAG" \
   -k -j$(nproc) Image 2>&1 | tee build.log
 MAKE_RC=${PIPESTATUS[0]}
@@ -1256,6 +1268,12 @@ if [ -z "$KSUD_BINARY" ]; then echo "❌ ksud introuvable"; exit 1; fi
 cp "$KSUD_BINARY" "$GITHUB_WORKSPACE/ksud"; chmod 755 "$GITHUB_WORKSPACE/ksud"
 echo "✅ ksud compilé ($KSUD_BINARY) — source : $KSUD_SOURCE_REF" | tee -a "$AUDIT"
 cd "$GITHUB_WORKSPACE"
+
+{
+  echo "=== manager/app/build.gradle.kts ==="; cat "$KSUD_ROOT/manager/app/build.gradle.kts"
+  echo "=== manager/setup.sh ===";            cat "$KSUD_ROOT/manager/setup.sh"
+  echo "=== manager/gradle/libs.versions.toml ==="; cat "$KSUD_ROOT/manager/gradle/libs.versions.toml"
+} 2>&1 | tee -a "$AUDIT"
 
 # ==================== 9. REPACK (MÉTHODE BACKSLASHXX) ====================
 echo ""
