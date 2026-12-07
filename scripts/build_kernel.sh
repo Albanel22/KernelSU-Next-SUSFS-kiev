@@ -13,11 +13,18 @@ set -euo pipefail
 # colle minimale côté driver, et liste tout ce qui manque. Le driver KernelSU-Next legacy
 # épinglé ne contient PAS la colle SuSFS 2.3.0 de SukiSU : des erreurs sont attendues.
 # Le script de hooks "inline" de Jack n'est PAS utilisé (hooks manuels v2.9 conservés).
+#
+# MODIF (passage UAPI 6) : userspace/ksud n'existe plus sur la branche "legacy" du driver
+# depuis le bump UAPI 5->6. Section 8 réécrite : essaie plusieurs branches/tags du MÊME
+# dépôt officiel dans l'ordre KSUD_FALLBACK_REFS, retient la première qui fournit à la
+# fois userspace/ksud ET un protocole UAPI compatible avec le driver compilé.
 # =============================================================================
 
 # ---- Driver KernelSU-Next (comme v2.9) ----
 KSU_REF="${KSU_REF:-legacy}"
-KSUD_FALLBACK_REF="${KSUD_FALLBACK_REF:-v3.4.2}"
+# Ordre d'essai pour la source de ksud (userspace). "next" en premier : hypothèse que
+# driver et userspace partagent le même ksud quelle que soit la cible (GKI/non-GKI).
+KSUD_FALLBACK_REFS="${KSUD_FALLBACK_REFS:-next main dev legacy-susfs dev-susfs v3.4.2}"
 KSU_COMMIT="${KSU_COMMIT:-e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a}"           # vide = ne pas épingler
 KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-6}"   # vide = ne pas vérifier l'UAPI
 # Dépôt alternatif pour le DRIVER (fork avec colle SuSFS). Vide = dépôt officiel + setup.sh.
@@ -368,11 +375,12 @@ if [ -n "$KSU_COMMIT" ] && [ -d "KernelSU-Next/.git" ]; then
     git -C KernelSU-Next log --oneline -1
 fi
 UAPI_FILE=$(find KernelSU-Next -path "*/uapi/supercall.h" -type f 2>/dev/null | head -1 || true)
+DRIVER_UAPI=""
 if [ -n "$UAPI_FILE" ]; then
-    UAPI_FOUND=$(grep -E "^#define KERNEL_SU_UAPI_VERSION" "$UAPI_FILE" | awk '{print $3}' || true)
-    echo "UAPI du driver : ${UAPI_FOUND:-?}  (attendue : ${KSU_EXPECTED_UAPI:-non vérifiée})  [$UAPI_FILE]"
-    if [ -n "$KSU_EXPECTED_UAPI" ] && [ -n "$UAPI_FOUND" ] && [ "$UAPI_FOUND" != "$KSU_EXPECTED_UAPI" ]; then
-        echo "❌ UAPI du driver ($UAPI_FOUND) différente de celle attendue ($KSU_EXPECTED_UAPI) : abandon avant compilation"
+    DRIVER_UAPI=$(grep -E "^#define KERNEL_SU_UAPI_VERSION" "$UAPI_FILE" | awk '{print $3}' || true)
+    echo "UAPI du driver : ${DRIVER_UAPI:-?}  (attendue : ${KSU_EXPECTED_UAPI:-non vérifiée})  [$UAPI_FILE]"
+    if [ -n "$KSU_EXPECTED_UAPI" ] && [ -n "$DRIVER_UAPI" ] && [ "$DRIVER_UAPI" != "$KSU_EXPECTED_UAPI" ]; then
+        echo "❌ UAPI du driver ($DRIVER_UAPI) différente de celle attendue ($KSU_EXPECTED_UAPI) : abandon avant compilation"
         exit 1
     fi
 else
@@ -1107,32 +1115,62 @@ cp out/System.map "$GITHUB_WORKSPACE/output/System.map-${VER}"
     true
 } 2>&1 | tee -a "$AUDIT"
 
-# ==================== 8. COMPILATION KSUD (même checkout que le driver) ====================
+# ==================== 8. COMPILATION KSUD (source choisie parmi KSUD_FALLBACK_REFS) ====================
 echo ""
 echo "=== Compilation ksud ==="
 cd "$GITHUB_WORKSPACE"
 
-# Source de ksud : on privilégie le checkout déjà utilisé pour le driver
+# Source de ksud : on privilégie le checkout déjà utilisé pour le driver, SI userspace/ksud
+# y existe. Sinon on essaie, dans l'ordre, chaque réf de KSUD_FALLBACK_REFS sur le dépôt
+# officiel et on retient la première qui fournit userspace/ksud/Cargo.toml.
 KSUD_DIR=""
 KSUD_ROOT=""
+KSUD_SOURCE_REF=""
+
 if [ -n "$KSU_REPO_ROOT" ] && [ -f "$KSU_REPO_ROOT/userspace/ksud/Cargo.toml" ]; then
     KSUD_DIR="$KSU_REPO_ROOT/userspace/ksud"
     KSUD_ROOT="$KSU_REPO_ROOT"
-    echo "✅ ksud pris dans le MÊME checkout que le driver ($KSU_REF) : $KSUD_DIR"
+    KSUD_SOURCE_REF="$KSU_REF (même checkout que le driver)"
+    echo "✅ ksud pris dans le MÊME checkout que le driver ($KSU_REF) : $KSUD_DIR" | tee -a "$AUDIT"
 else
-    echo "⚠️  userspace/ksud absent du checkout $KSU_REF"
-    echo "⚠️  Fallback : ksud depuis la branche '$KSUD_FALLBACK_REF' (risque de protocole différent du driver)"
-    rm -rf "$GITHUB_WORKSPACE/ksud-src" 2>/dev/null || true
-    git clone --depth=1 --branch "$KSUD_FALLBACK_REF" https://github.com/KernelSU-Next/KernelSU-Next.git "$GITHUB_WORKSPACE/ksud-src"
-    KSUD_DIR="$GITHUB_WORKSPACE/ksud-src/userspace/ksud"
-    KSUD_ROOT="$GITHUB_WORKSPACE/ksud-src"
-    echo -n "  ksud fallback commit : "; git -C "$GITHUB_WORKSPACE/ksud-src" rev-parse HEAD
-    echo -n "  ksud fallback describe : "; git -C "$GITHUB_WORKSPACE/ksud-src" describe --tags --always 2>/dev/null || echo "?"
-    echo "  UAPI vue par ksud :"; grep -rn "KERNEL_SU_UAPI_VERSION" "$GITHUB_WORKSPACE/ksud-src" --include=*.h --include=*.rs 2>/dev/null | head -5 || true
+    echo "⚠️  userspace/ksud absent du checkout '$KSU_REF' : essai des réfs de repli" | tee -a "$AUDIT"
+    for ref in $KSUD_FALLBACK_REFS; do
+        echo "  --- essai : $ref ---" | tee -a "$AUDIT"
+        rm -rf "$GITHUB_WORKSPACE/ksud-src" 2>/dev/null || true
+        if ! git clone --depth=1 --branch "$ref" https://github.com/KernelSU-Next/KernelSU-Next.git "$GITHUB_WORKSPACE/ksud-src" >> "$AUDIT" 2>&1; then
+            echo "  ❌ $ref : branche/tag introuvable" | tee -a "$AUDIT"
+            continue
+        fi
+        if [ ! -f "$GITHUB_WORKSPACE/ksud-src/userspace/ksud/Cargo.toml" ]; then
+            echo "  ❌ $ref : userspace/ksud absent aussi" | tee -a "$AUDIT"
+            continue
+        fi
+        REF_UAPI_FILE=$(find "$GITHUB_WORKSPACE/ksud-src" -path "*/uapi/supercall.h" -type f 2>/dev/null | head -1 || true)
+        REF_UAPI=""
+        [ -n "$REF_UAPI_FILE" ] && REF_UAPI=$(grep -E "^#define KERNEL_SU_UAPI_VERSION" "$REF_UAPI_FILE" | awk '{print $3}' || true)
+        echo "  ✅ $ref : userspace/ksud présent, UAPI déclarée = ${REF_UAPI:-inconnue} (driver compilé = ${DRIVER_UAPI:-inconnue})" | tee -a "$AUDIT"
+        if [ -n "$DRIVER_UAPI" ] && [ -n "$REF_UAPI" ] && [ "$REF_UAPI" != "$DRIVER_UAPI" ]; then
+            echo "  ⚠️  $ref : UAPI différente du driver compilé, on continue de chercher un meilleur candidat" | tee -a "$AUDIT"
+            # On le garde en réserve seulement si rien de mieux n'est trouvé ensuite.
+            if [ -z "$KSUD_DIR" ]; then
+                KSUD_DIR="$GITHUB_WORKSPACE/ksud-src/userspace/ksud"
+                KSUD_ROOT="$GITHUB_WORKSPACE/ksud-src"
+                KSUD_SOURCE_REF="$ref (UAPI $REF_UAPI, différente du driver $DRIVER_UAPI — repli de réserve)"
+            fi
+            continue
+        fi
+        KSUD_DIR="$GITHUB_WORKSPACE/ksud-src/userspace/ksud"
+        KSUD_ROOT="$GITHUB_WORKSPACE/ksud-src"
+        KSUD_SOURCE_REF="$ref (UAPI $REF_UAPI, compatible)"
+        echo "  ✅ $ref retenu (UAPI compatible avec le driver)" | tee -a "$AUDIT"
+        break
+    done
 fi
 
-if [ ! -f "$KSUD_DIR/Cargo.toml" ]; then
-    echo "❌ Cargo.toml de ksud introuvable dans $KSUD_DIR"; exit 1
+echo "Source ksud retenue : ${KSUD_SOURCE_REF:-AUCUNE}" | tee -a "$AUDIT"
+if [ -z "$KSUD_DIR" ] || [ ! -f "$KSUD_DIR/Cargo.toml" ]; then
+    echo "❌ Aucune source ksud utilisable trouvée parmi : $KSU_REF $KSUD_FALLBACK_REFS" | tee -a "$AUDIT"
+    exit 1
 fi
 
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
@@ -1162,7 +1200,7 @@ cargo +nightly build --release --target aarch64-linux-android
 KSUD_BINARY=$(find "$KSUD_ROOT" -type f -path "*aarch64-linux-android/release/ksud" 2>/dev/null | head -1 || true)
 if [ -z "$KSUD_BINARY" ]; then echo "❌ ksud introuvable"; exit 1; fi
 cp "$KSUD_BINARY" "$GITHUB_WORKSPACE/ksud"; chmod 755 "$GITHUB_WORKSPACE/ksud"
-echo "✅ ksud compilé ($KSUD_BINARY)"
+echo "✅ ksud compilé ($KSUD_BINARY) — source : $KSUD_SOURCE_REF" | tee -a "$AUDIT"
 cd "$GITHUB_WORKSPACE"
 
 # ==================== 9. REPACK (MÉTHODE BACKSLASHXX) ====================
