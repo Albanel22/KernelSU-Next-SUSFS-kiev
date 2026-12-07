@@ -82,8 +82,14 @@ ksud_gate() {
     if [ -z "$ver" ] || [ "$ver" != "$DRIVER_UAPI" ]; then
         echo "  [$label] ❌ UAPI ksud='${ver:-illisible}' ≠ driver=$DRIVER_UAPI" | tee -a "$AUDIT"; return 1
     fi
+    if [ ! -f "$UAPI_FILE" ]; then
+        echo "  [$label] ❌ header driver illisible : $UAPI_FILE" | tee -a "$AUDIT"; return 1
+    fi
     norm_surface "$UAPI_FILE" > /tmp/.drv.norm
     norm_surface "$hdr"       > /tmp/.ksud.norm
+    if [ ! -s /tmp/.drv.norm ] || [ ! -s /tmp/.ksud.norm ]; then
+        echo "  [$label] ❌ surface protocole vide (lecture header échouée) — pas de comparaison trompeuse" | tee -a "$AUDIT"; return 1
+    fi
     extra=$(comm -13 /tmp/.drv.norm /tmp/.ksud.norm || true)
     bad=""
     while IFS= read -r line; do
@@ -412,6 +418,7 @@ if [ -n "$KSU_COMMIT" ] && [ -d "KernelSU-Next/.git" ]; then
 fi
 # [CORRIGÉ] extraction UAPI : #define (legacy) ET static const (dev) ; cherche les 2 dépôts
 UAPI_FILE=$(find KernelSU-Next KernelSU -path "*/uapi/supercall.h" -type f 2>/dev/null | head -1 || true)
+[ -n "$UAPI_FILE" ] && UAPI_FILE="$(realpath "$UAPI_FILE")"   # [FIX] absolu : la section 8 change de répertoire
 DRIVER_UAPI=""
 if [ -n "$UAPI_FILE" ]; then
     DRIVER_UAPI=$(extract_uapi_version "$UAPI_FILE")
