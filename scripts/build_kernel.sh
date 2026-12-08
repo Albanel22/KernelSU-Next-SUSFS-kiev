@@ -1337,6 +1337,44 @@ if [ -f "ramdisk.cpio" ]; then
 fi
 cd ..
 
+# ==================== 10b. BUILD MANAGER APK (même keystore = UAPI 6 compatible) ====================
+echo ""
+echo "=== Build Manager APK UAPI 6 (même keystore) ==="
+
+MANAGER_BUILD_DIR="$GITHUB_WORKSPACE/manager_build"
+rm -rf "$MANAGER_BUILD_DIR"
+# On réutilise le checkout ksud déjà validé (même source UAPI 6)
+cp -a "$KSUD_ROOT" "$MANAGER_BUILD_DIR"
+cd "$MANAGER_BUILD_DIR/manager"
+
+# Placement du keystore généré au début du script
+cp "$MANAGER_KS" key.jks
+
+# Configuration de signature
+cat > gradle.properties << EOF
+KEYSTORE_FILE=key.jks
+KEYSTORE_PASSWORD=android
+KEY_ALIAS=ksunext
+KEY_PASSWORD=android
+android.useAndroidX=true
+android.enableJetifier=true
+EOF
+
+# Build release
+chmod +x gradlew
+./gradlew clean assembleRelease --no-daemon
+
+# Récupération de l’APK
+APK_PATH=$(find app/build/outputs/apk -name "*.apk" | head -n1)
+if [ -z "$APK_PATH" ]; then
+    echo "❌ Aucun APK Manager généré"
+    exit 1
+fi
+
+cp "$APK_PATH" "$GITHUB_WORKSPACE/output/KernelSU-Next-Manager-UAPI6.apk"
+echo "✅ Manager APK généré : output/KernelSU-Next-Manager-UAPI6.apk"
+ls -lh "$GITHUB_WORKSPACE/output/KernelSU-Next-Manager-UAPI6.apk"
+
 # ==================== 11. SORTIE ====================
 cp final_boot.img "output/KernelSU-Next-SUSFS-${VER}-boot.img"
 cp dtbo-stock.img output/dtbo.img 2>/dev/null || true
