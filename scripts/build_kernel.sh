@@ -1341,10 +1341,10 @@ cd ..
 echo ""
 echo "=== Build Manager APK UAPI 6 (même keystore) ==="
 
-# --- 1. Java 17 ---
+# --- 1. Java 21 (obligatoire) ---
 sudo apt-get update
-sudo apt-get install -y openjdk-17-jdk
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+sudo apt-get install -y openjdk-21-jdk
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 export PATH="$JAVA_HOME/bin:$PATH"
 java -version
 
@@ -1359,7 +1359,7 @@ export ANDROID_HOME="$ANDROID_SDK_ROOT"
 export ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT"
 export PATH="$PATH:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools"
 
-# Licences (méthode sans "yes |" pour éviter Broken pipe)
+# Licences (méthode sans "yes |" )
 mkdir -p "$ANDROID_SDK_ROOT/licenses"
 echo -e "24333f8a63b6825ea9c5514f83c2829b004d1fee\n" > "$ANDROID_SDK_ROOT/licenses/android-sdk-license"
 echo -e "84831b9409646a918e30573bab4c9c91346d8abd\n" > "$ANDROID_SDK_ROOT/licenses/android-sdk-preview-license"
@@ -1398,6 +1398,8 @@ chmod +x gradlew
 APK_PATH=$(find app/build/outputs/apk -name "*.apk" | head -n1)
 if [ -z "$APK_PATH" ]; then
     echo "❌ Aucun APK Manager généré"
+    # Affiche les erreurs pour debug
+    find . -name "*.log" -o -name "*-report.html" | head -5
     exit 1
 fi
 
