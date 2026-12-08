@@ -1348,7 +1348,7 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 export PATH="$JAVA_HOME/bin:$PATH"
 java -version
 
-# --- 2. Android SDK (cmdline-tools) ---
+# --- 2. Android SDK ---
 ANDROID_SDK_ROOT="$GITHUB_WORKSPACE/android-sdk"
 mkdir -p "$ANDROID_SDK_ROOT/cmdline-tools"
 cd /tmp
@@ -1359,9 +1359,15 @@ export ANDROID_HOME="$ANDROID_SDK_ROOT"
 export ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT"
 export PATH="$PATH:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools"
 
-# Accepter les licences + installer les packages nécessaires
-yes | sdkmanager --licenses > /dev/null
-sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+# Licences (méthode sans "yes |" pour éviter Broken pipe)
+mkdir -p "$ANDROID_SDK_ROOT/licenses"
+echo -e "24333f8a63b6825ea9c5514f83c2829b004d1fee\n" > "$ANDROID_SDK_ROOT/licenses/android-sdk-license"
+echo -e "84831b9409646a918e30573bab4c9c91346d8abd\n" > "$ANDROID_SDK_ROOT/licenses/android-sdk-preview-license"
+echo -e "d56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$ANDROID_SDK_ROOT/licenses/android-googletv-license"
+echo -e "33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$ANDROID_SDK_ROOT/licenses/google-gdk-license"
+echo -e "e9acab5b5fbb560a72cfaecce8946896ff6aab9d\n" > "$ANDROID_SDK_ROOT/licenses/mips-android-sysimage-license"
+
+sdkmanager --sdk_root="$ANDROID_SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
 # --- 3. Préparation du Manager ---
 MANAGER_BUILD_DIR="$GITHUB_WORKSPACE/manager_build"
@@ -1369,13 +1375,10 @@ rm -rf "$MANAGER_BUILD_DIR"
 cp -a "$KSUD_ROOT" "$MANAGER_BUILD_DIR"
 cd "$MANAGER_BUILD_DIR/manager"
 
-# Keystore
 cp "$MANAGER_KS" key.jks
 
-# local.properties (critique)
 echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
 
-# gradle.properties
 cat > gradle.properties << EOF
 KEYSTORE_FILE=key.jks
 KEYSTORE_PASSWORD=android
@@ -1391,7 +1394,7 @@ EOF
 chmod +x gradlew
 ./gradlew clean assembleRelease --no-daemon
 
-# --- 5. Récupération de l’APK ---
+# --- 5. Récupération ---
 APK_PATH=$(find app/build/outputs/apk -name "*.apk" | head -n1)
 if [ -z "$APK_PATH" ]; then
     echo "❌ Aucun APK Manager généré"
