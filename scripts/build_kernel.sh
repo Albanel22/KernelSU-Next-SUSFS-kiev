@@ -1341,23 +1341,41 @@ cd ..
 echo ""
 echo "=== Build Manager APK UAPI 6 (même keystore) ==="
 
-# --- Installer Java 17 (obligatoire pour Gradle 9) ---
+# --- 1. Java 17 ---
 sudo apt-get update
 sudo apt-get install -y openjdk-17-jdk
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 export PATH="$JAVA_HOME/bin:$PATH"
 java -version
 
+# --- 2. Android SDK (cmdline-tools) ---
+ANDROID_SDK_ROOT="$GITHUB_WORKSPACE/android-sdk"
+mkdir -p "$ANDROID_SDK_ROOT/cmdline-tools"
+cd /tmp
+wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmdtools.zip
+unzip -q cmdtools.zip
+mv cmdline-tools "$ANDROID_SDK_ROOT/cmdline-tools/latest"
+export ANDROID_HOME="$ANDROID_SDK_ROOT"
+export ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT"
+export PATH="$PATH:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools"
+
+# Accepter les licences + installer les packages nécessaires
+yes | sdkmanager --licenses > /dev/null
+sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+# --- 3. Préparation du Manager ---
 MANAGER_BUILD_DIR="$GITHUB_WORKSPACE/manager_build"
 rm -rf "$MANAGER_BUILD_DIR"
-# On réutilise le checkout ksud déjà validé (même source UAPI 6)
 cp -a "$KSUD_ROOT" "$MANAGER_BUILD_DIR"
 cd "$MANAGER_BUILD_DIR/manager"
 
-# Placement du keystore généré au début du script
+# Keystore
 cp "$MANAGER_KS" key.jks
 
-# Configuration de signature
+# local.properties (critique)
+echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+
+# gradle.properties
 cat > gradle.properties << EOF
 KEYSTORE_FILE=key.jks
 KEYSTORE_PASSWORD=android
@@ -1366,13 +1384,14 @@ KEY_PASSWORD=android
 android.useAndroidX=true
 android.enableJetifier=true
 org.gradle.java.home=$JAVA_HOME
+android.suppressUnsupportedCompileSdk=34
 EOF
 
-# Build release
+# --- 4. Build ---
 chmod +x gradlew
 ./gradlew clean assembleRelease --no-daemon
 
-# Récupération de l’APK
+# --- 5. Récupération de l’APK ---
 APK_PATH=$(find app/build/outputs/apk -name "*.apk" | head -n1)
 if [ -z "$APK_PATH" ]; then
     echo "❌ Aucun APK Manager généré"
