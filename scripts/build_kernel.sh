@@ -1341,6 +1341,13 @@ cd ..
 echo ""
 echo "=== Build Manager APK UAPI 6 (même keystore) ==="
 
+# --- Installer Java 17 (obligatoire pour Gradle 9) ---
+sudo apt-get update
+sudo apt-get install -y openjdk-17-jdk
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+export PATH="$JAVA_HOME/bin:$PATH"
+java -version
+
 MANAGER_BUILD_DIR="$GITHUB_WORKSPACE/manager_build"
 rm -rf "$MANAGER_BUILD_DIR"
 # On réutilise le checkout ksud déjà validé (même source UAPI 6)
@@ -1358,6 +1365,7 @@ KEY_ALIAS=ksunext
 KEY_PASSWORD=android
 android.useAndroidX=true
 android.enableJetifier=true
+org.gradle.java.home=$JAVA_HOME
 EOF
 
 # Build release
