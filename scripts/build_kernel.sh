@@ -1409,10 +1409,30 @@ echo "✅ Manager APK généré : output/KernelSU-Next-Manager-UAPI6.apk"
 ls -lh "$GITHUB_WORKSPACE/output/KernelSU-Next-Manager-UAPI6.apk"
 
 # ==================== 11. SORTIE ====================
-cp final_boot.img "output/KernelSU-Next-SUSFS-${VER}-boot.img"
-cp dtbo-stock.img output/dtbo.img 2>/dev/null || true
-cp kernel_sources/build.log output/
+cd "$GITHUB_WORKSPACE"
+
+# Boot image
+if [ -f "$GITHUB_WORKSPACE/final_boot.img" ]; then
+    cp "$GITHUB_WORKSPACE/final_boot.img" "output/KernelSU-Next-SUSFS-${VER}-boot.img"
+    echo "✅ final_boot.img copié"
+else
+    echo "⚠️ final_boot.img introuvable"
+fi
+
+# DTBO
+cp "$GITHUB_WORKSPACE/dtbo-stock.img" output/dtbo.img 2>/dev/null || true
+
+# Logs & ksud
+cp "$GITHUB_WORKSPACE/kernel_sources/build.log" output/ 2>/dev/null || true
 cp "$GITHUB_WORKSPACE/ksud" output/ksud 2>/dev/null || true
+
+# Manager APK (déjà généré plus haut)
+if [ -f "$GITHUB_WORKSPACE/output/KernelSU-Next-Manager-UAPI6.apk" ]; then
+    echo "✅ Manager APK déjà présent"
+else
+    echo "⚠️ Manager APK manquant"
+fi
+
 echo ""
 echo "=== BUILD TERMINÉ ${VER} (KernelSU-Next $KSU_REF + SuSFS 2.3.0) ==="
 ls -lh output/
