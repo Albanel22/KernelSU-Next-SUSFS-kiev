@@ -1341,7 +1341,7 @@ cd ..
 echo ""
 echo "=== Build Manager APK UAPI 6 (même keystore) ==="
 
-# --- 1. Java 21 (obligatoire) ---
+# --- 1. Java 21 ---
 sudo apt-get update
 sudo apt-get install -y openjdk-21-jdk
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
@@ -1359,7 +1359,6 @@ export ANDROID_HOME="$ANDROID_SDK_ROOT"
 export ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT"
 export PATH="$PATH:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools"
 
-# Licences (méthode sans "yes |" )
 mkdir -p "$ANDROID_SDK_ROOT/licenses"
 echo -e "24333f8a63b6825ea9c5514f83c2829b004d1fee\n" > "$ANDROID_SDK_ROOT/licenses/android-sdk-license"
 echo -e "84831b9409646a918e30573bab4c9c91346d8abd\n" > "$ANDROID_SDK_ROOT/licenses/android-sdk-preview-license"
@@ -1376,9 +1375,9 @@ cp -a "$KSUD_ROOT" "$MANAGER_BUILD_DIR"
 cd "$MANAGER_BUILD_DIR/manager"
 
 cp "$MANAGER_KS" key.jks
-
 echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
 
+# gradle.properties avec plus de RAM
 cat > gradle.properties << EOF
 KEYSTORE_FILE=key.jks
 KEYSTORE_PASSWORD=android
@@ -1388,6 +1387,10 @@ android.useAndroidX=true
 android.enableJetifier=true
 org.gradle.java.home=$JAVA_HOME
 android.suppressUnsupportedCompileSdk=34
+org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8
+org.gradle.daemon=false
+org.gradle.parallel=true
+org.gradle.caching=true
 EOF
 
 # --- 4. Build ---
@@ -1398,8 +1401,6 @@ chmod +x gradlew
 APK_PATH=$(find app/build/outputs/apk -name "*.apk" | head -n1)
 if [ -z "$APK_PATH" ]; then
     echo "❌ Aucun APK Manager généré"
-    # Affiche les erreurs pour debug
-    find . -name "*.log" -o -name "*-report.html" | head -5
     exit 1
 fi
 
