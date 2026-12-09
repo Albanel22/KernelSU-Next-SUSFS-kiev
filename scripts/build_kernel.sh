@@ -26,7 +26,7 @@ KSU_REPO_URL="${KSU_REPO_URL:-}"
 # ---- Gate UAPI ksud (NOUVEAU) ----
 KSUD_PIN_SHA="${KSUD_PIN_SHA:-}"                                   # vide = fichier pin puis défaut
 KSUD_PIN_FILE="${KSUD_PIN_FILE:-${GITHUB_WORKSPACE:-$(pwd)}/config/ksud-pin.txt}"
-KSUD_PIN_DEFAULT="b810f4c6e78bbde8fba7a5f5d2d9c609634092ab"          # dev 2026-12-06, UAPI 6 vérifiée
+KSUD_PIN_DEFAULT="v3.2.0-legacy"          # dev 2026-12-06, UAPI 6 vérifiée
 KSUD_TOLERATED="${KSUD_TOLERATED:-KSU_IOCTL_CHECK_FASTBOOTD}"       # ksud-only toléré (ENOTTY géré)
 
 # ---- Source du noyau (même commit que les builds validés) ----
