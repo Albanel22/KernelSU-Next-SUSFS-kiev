@@ -19,7 +19,7 @@ set -euo pipefail
 # ---- Driver KernelSU-Next (comme v2.9) ----
 KSU_REF="${KSU_REF:-legacy}"
 KSUD_FALLBACK_REFS="${KSUD_FALLBACK_REFS:-dev}"
-KSU_COMMIT="${KSU_COMMIT:-e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a}"
+KSU_COMMIT="${KSU_COMMIT:-}"        # au lieu de e5f5ec99… → legacy HEAD (correctif #1732 inclus)
 KSU_EXPECTED_UAPI="${KSU_EXPECTED_UAPI:-6}"
 KSU_REPO_URL="${KSU_REPO_URL:-}"
 
@@ -461,6 +461,8 @@ else
 fi
 echo "KSU_DIR : $KSU_DIR"
 
+grep -rq "ksu_handle_newfstat_ret" "$KSU_DIR/" || { echo "❌ driver sans ksu_handle_newfstat_ret : utilise legacy HEAD (correctif #1732)"; exit 1; }
+
 KSU_REPO_ROOT=""
 for d in "$GITHUB_WORKSPACE/kernel_sources/KernelSU-Next" "$GITHUB_WORKSPACE/kernel_sources/KernelSU"; do
     if [ -d "$d" ]; then KSU_REPO_ROOT="$d"; break; fi
@@ -901,6 +903,28 @@ if 'ksu_handle_stat' not in content:
     print("✅ fs/stat.c patché")
 else:
     print("✅ fs/stat.c déjà patché")
+
+# 4b. fs/stat.c — hooks fstat : spoof i_size d'init.rc (Android 16/17, issue #1732)
+with open('fs/stat.c', 'r') as f: c = f.read()
+if 'ksu_handle_newfstat_ret' not in c:
+    decl = ("#ifdef CONFIG_KSU\n"
+            "extern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr);\n"
+            "#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)\n"
+            "extern void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_ptr);\n"
+            "#endif\n"
+            "#endif\n\n")
+    c = re.sub(r'(SYSCALL_DEFINE2\s*\(\s*newfstat)', decl + r'\1', c, count=1)
+    c = c.replace("error = cp_new_stat(&stat, statbuf);",
+                  "error = cp_new_stat(&stat, statbuf);\n"
+                  "#ifdef CONFIG_KSU\n\tif (!error)\n\t\tksu_handle_newfstat_ret(&fd, &statbuf);\n#endif", 1)
+    c = c.replace("error = cp_new_stat64(&stat, statbuf);",
+                  "error = cp_new_stat64(&stat, statbuf);\n"
+                  "#if defined(CONFIG_KSU) && (defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64))\n"
+                  "\tif (!error)\n\t\tksu_handle_fstat64_ret(&fd, &statbuf);\n#endif", 1)
+    with open('fs/stat.c', 'w') as f: f.write(c)
+    print("✅ fs/stat.c patché (hooks fstat init.rc)")
+else:
+    print("✅ fs/stat.c déjà patché (fstat)")
 
 with open('kernel/reboot.c', 'r') as f: content = f.read()
 if 'ksu_handle_sys_reboot' not in content:
