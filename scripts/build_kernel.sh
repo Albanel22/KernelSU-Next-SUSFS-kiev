@@ -847,14 +847,15 @@ echo "=== Application des Patchs Manuels KernelSU-Next ==="
 python3 << 'PYEOF'
 import re
 
+# 1. fs/exec.c — hook dans do_execveat_common (chemin emprunté par init au boot)
 with open('fs/exec.c', 'r') as f: content = f.read()
 if 'ksu_handle_execveat' not in content:
     extern = "#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif\n\n"
-    content = re.sub(r'(int\s+do_execve\s*\()', extern + r'\1', content, count=1)
-    call = "#ifdef CONFIG_KSU\n\tksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, 0);\n#endif\n\t"
-    content = re.sub(r'(\treturn\s+do_execveat_common\(AT_FDCWD,\s*filename,\s*argv,\s*envp,\s*0\);)', call + r'\1', content, count=1)
+    content = re.sub(r'(static\s+int\s+do_execveat_common\s*\()', extern + r'\1', content, count=1)
+    call = "\n#ifdef CONFIG_KSU\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif\n"
+    content = re.sub(r'(static\s+int\s+do_execveat_common\s*\([^)]*\)\s*\{)', r'\1' + call, content, count=1)
     with open('fs/exec.c', 'w') as f: f.write(content)
-    print("✅ fs/exec.c patché")
+    print("✅ fs/exec.c patché (do_execveat_common)")
 else:
     print("✅ fs/exec.c déjà patché")
 
