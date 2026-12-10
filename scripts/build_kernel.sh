@@ -1105,8 +1105,11 @@ APK_PATH=$(find app/build/outputs/apk -name "*.apk" 2>/dev/null | head -n1)
 if [ -n "$APK_PATH" ]; then
     BT="$ANDROID_SDK_ROOT/build-tools/36.1.0"
     "$BT/zipalign" -f -p 4 "$APK_PATH" /tmp/manager-aligned.apk
-    "$BT/apksigner" sign --ks "$MANAGER_KS" --ks-pass pass:android --ks-key-alias ksunext --key-pass pass:android \
-        --out "$GITHUB_WORKSPACE/output/KernelSU-Next-Manager-UAPI6.apk" /tmp/manager-aligned.apk
+    "$BT/apksigner" sign \
+  --ks "$MANAGER_KS" --ks-pass pass:android --ks-key-alias ksunext --key-pass pass:android \
+  --v1-signing-enabled false --v2-signing-enabled true \
+  --v3-signing-enabled false --v4-signing-enabled false \
+  --out "$GITHUB_WORKSPACE/output/KernelSU-Next-Manager-UAPI6.apk" /tmp/manager-aligned.apk
     echo "✅ Manager APK signé (cert = noyau) : output/KernelSU-Next-Manager-UAPI6.apk"
     ls -lh "$GITHUB_WORKSPACE/output/KernelSU-Next-Manager-UAPI6.apk"
 else
