@@ -719,27 +719,23 @@ if 'ksu_handle_stat' not in c:
     open('fs/stat.c','w').write(c); print("✅ fs/stat.c (newfstatat)")
 else: print("✅ fs/stat.c déjà patché")
 
-# 4b. fs/stat.c — hooks fstat init.rc (#1732)
+# 4b. fs/stat.c — hook newfstat : spoof i_size d'init.rc (Android 16/17, issue #1732)
 c = open('fs/stat.c').read()
 if 'ksu_handle_newfstat_ret' not in c:
     decl = ("#ifdef CONFIG_KSU\n"
-            "extern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr);\n")
-    if has64:
-        decl += ("#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)\n"
-                 "extern void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_ptr);\n"
-                 "#endif\n")
-    decl += "#endif\n\n"
-    c = re.sub(r'(SYSCALL_DEFINE2\s*\(\s*newfstat)', decl + r'\1', c, count=1)
-    c = c.replace("error = cp_new_stat(&stat, statbuf);",
-                  "error = cp_new_stat(&stat, statbuf);\n"
-                  "#ifdef CONFIG_KSU\n\tif (!error)\n\t\tksu_handle_newfstat_ret(&fd, &statbuf);\n#endif", 1)
-    if has64:
-        c = c.replace("error = cp_new_stat64(&stat, statbuf);",
-                      "error = cp_new_stat64(&stat, statbuf);\n"
-                      "#if defined(CONFIG_KSU) && (defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64))\n"
-                      "\tif (!error)\n\t\tksu_handle_fstat64_ret(&fd, &statbuf);\n#endif", 1)
-    open('fs/stat.c','w').write(c); print("✅ fs/stat.c (hooks fstat init.rc)")
-else: print("✅ fs/stat.c fstat déjà patché")
+            "extern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr);\n"
+            "#endif\n\n")
+    c = re.sub(r'(SYSCALL_DEFINE2\s*\(\s*newfstat\s*,)', decl + r'\1', c, count=1)
+    # insertion ANCRÉE dans le corps de newfstat (pas de replace global)
+    pat = r'(SYSCALL_DEFINE2\s*\(\s*newfstat\s*,[^)]*\)\s*\{[^}]*?error\s*=\s*cp_new_stat\(&stat,\s*statbuf\);)'
+    c2 = re.sub(pat, r'\1\n#ifdef CONFIG_KSU\n\tif (!error)\n\t\tksu_handle_newfstat_ret(&fd, &statbuf);\n#endif', c, count=1)
+    if c2 == c:
+        print("❌ fs/stat.c : newfstat introuvable, hook non injecté")
+    else:
+        open('fs/stat.c','w').write(c2)
+        print("✅ fs/stat.c patché (hook newfstat init.rc)")
+else:
+    print("✅ fs/stat.c newfstat déjà patché")
 
 # 5. kernel/reboot.c
 c = open('kernel/reboot.c').read()
