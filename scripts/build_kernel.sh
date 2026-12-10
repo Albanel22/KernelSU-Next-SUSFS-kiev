@@ -129,15 +129,17 @@ sudo apt-get install -y bc bison build-essential ccache flex glibc-source libelf
 pip3 install --quiet gdown
 cd "$GITHUB_WORKSPACE"
 
-# === Identité de signature du manager UAPI 6 ===
+#============keystore===================
 MANAGER_KS="$GITHUB_WORKSPACE/manager.keystore"
-keytool -genkeypair -keystore "$MANAGER_KS" -storepass android -keypass android \
-  -alias ksunext -keyalg RSA -keysize 2048 -validity 10000 \
-  -dname "CN=KernelSU Next,O=Custom,C=US"
+if [ ! -f "$MANAGER_KS" ]; then
+  keytool -genkeypair -keystore "$MANAGER_KS" -storepass android -keypass android \
+    -alias ksunext -keyalg RSA -keysize 2048 -validity 10000 \
+    -dname "CN=KernelSU Next,O=Custom,C=US"
+fi
 keytool -exportcert -alias ksunext -keystore "$MANAGER_KS" -storepass android -file /tmp/manager_cert.der
 KSU_NEXT_MANAGER_HASH=$(sha256sum /tmp/manager_cert.der | cut -d' ' -f1)
 KSU_NEXT_MANAGER_SIZE=$(printf '0x%x' "$(wc -c < /tmp/manager_cert.der)")
-echo "Manager cert : hash=$KSU_NEXT_MANAGER_HASH size=$KSU_NEXT_MANAGER_SIZE" | tee -a "$AUDIT"
+cp "$MANAGER_KS" "$GITHUB_WORKSPACE/output/manager.keystore"
 
 # ==================== 0. SONDE ====================
 {
